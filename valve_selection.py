@@ -123,13 +123,13 @@ def allowable_leakage_rate(
     d_inch = max(float(port_diameter_mm) / 25.4, 0.5)
 
     if leakage_class == "II":
-        rate_gpm = 0.005 * cv * math.sqrt(dp_psi / 14.5038)
+        rate_gpm = 0.005 * cv * math.sqrt(dp_psi)
         return {"class": "II", "test_fluid": "water/air", "rate_unit": "L/min", "max_rate": rate_gpm * 3.785, "note": "Rated Cv x %0.5"}
     if leakage_class == "III":
-        rate_gpm = 0.001 * cv * math.sqrt(dp_psi / 14.5038)
+        rate_gpm = 0.001 * cv * math.sqrt(dp_psi)
         return {"class": "III", "test_fluid": "water/air", "rate_unit": "L/min", "max_rate": rate_gpm * 3.785, "note": "Rated Cv x %0.1"}
     if leakage_class == "IV":
-        rate_gpm = 0.0001 * cv * math.sqrt(dp_psi / 14.5038)
+        rate_gpm = 0.0001 * cv * math.sqrt(dp_psi)
         return {
             "class": "IV",
             "test_fluid": "water",

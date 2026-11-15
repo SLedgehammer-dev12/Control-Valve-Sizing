@@ -205,15 +205,15 @@ def select_actuator(
 
     for key in candidates:
         act = ACTUATOR_CATALOG[key]
-        thrust_n = max(act.thrust_open_n, act.thrust_close_n)
+        thrust_n = min(act.thrust_open_n, act.thrust_close_n)
         if thrust_n >= required_thrust_n and act.stroke_mm >= valve_stroke_mm:
-            is_better = best is None or thrust_n < max(ACTUATOR_CATALOG[best].thrust_open_n, ACTUATOR_CATALOG[best].thrust_close_n)
+            is_better = best is None or thrust_n < min(ACTUATOR_CATALOG[best].thrust_open_n, ACTUATOR_CATALOG[best].thrust_close_n)
             if is_better:
                 best = key
 
     if best is None and actuator_key:
         act = ACTUATOR_CATALOG[actuator_key]
-        thrust_n = max(act.thrust_open_n, act.thrust_close_n)
+        thrust_n = min(act.thrust_open_n, act.thrust_close_n)
         margin_pct = (thrust_n / required_thrust_n - 1.0) * 100.0 if required_thrust_n > 0 else 0.0
         return {
             "selected": False,

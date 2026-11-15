@@ -322,7 +322,7 @@ def _json_safe(value: Any) -> Any:
 def _unit_or_400(kind: str, unit: str) -> str:
     try:
         return validate_unit_key(kind, unit)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -371,7 +371,7 @@ def _validate_gas_process(p1_bar: float, temperature_c: float) -> None:
 def _vendor(vendor_key: str):
     try:
         definition = get_vendor_definition(vendor_key)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     meta = {
         "vendor": definition.vendor,
@@ -410,7 +410,7 @@ def _gas_summary_from_preset(gas_preset: str, p1_bar: float, temperature_c: floa
         raise HTTPException(status_code=400, detail=f"Bilinmeyen gaz preset'i: {gas_preset}")
     try:
         summary = evaluate_gas_mixture(preset["components"], "molar", p1_bar, temperature_c, gas_model)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception:
         logger.exception("Gas properties calculation failed")
@@ -648,7 +648,8 @@ def _evaluate_two_phase_liquid(
 ) -> dict[str, Any]:
     is_flashing = flashing_check(p1_bar, p2_bar, pv_bar) or (p2_bar < pv_bar)
     sigma = cavitation_index(p1_bar, p2_bar, pv_bar)
-    severity = cavitation_severity(sigma, fl)
+    sigma_2 = max(sigma - 1.0, 0.0)
+    severity = cavitation_severity(sigma_2, fl)
 
     if inlet_quality_x > 0:
         quality_x = inlet_quality_x
@@ -658,7 +659,7 @@ def _evaluate_two_phase_liquid(
         if quality_x <= 0:
             quality_x = max(0.01, min(0.40, (pv_bar - p2_bar) / max(p1_bar, 1.0) * 0.15))
         regime = "Flashing (Buharlaşma / İki Faz)"
-    elif sigma < 1.0:
+    elif sigma_2 < 1.0:
         quality_x = 0.0
         regime = f"Kavitasyon ({severity})"
     else:
@@ -704,8 +705,8 @@ def _evaluate_two_phase_liquid(
                 f"Çıkış iki fazlı hızı ({v_out_tp:.1f} m/s) API 14E limitini ({v_limit_api14e:.1f} m/s) aşıyor! "
                 "Vana çıkış boru çapı en az bir üst çapa genişletilmelidir."
             )
-    elif sigma < 1.0:
-        if sigma < 0.5:
+    elif sigma_2 < 1.0:
+        if sigma_2 < 0.5:
             recommendations.append(
                 f"Şiddetli kavitasyon tespit edildi (σ={sigma:.2f}). Çok kademeli (Multi-stage) anti-kavitasyon trim zorunludur."
             )
@@ -747,7 +748,7 @@ def _evaluate_two_phase_gas(
     fluid: dict[str, Any],
     composition: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    sg = float(fluid.get("specific_gravity") or 0.60)
+    sg = float(fluid.get("specific_gravity") or ((fluid.get("average_molecular_weight") or 17.38) / 28.9647))
     jt = calc_joule_thomson_drop(
         fluid=gas_preset or "Methane",
         p1_bar_a=p1_bar,
@@ -778,8 +779,9 @@ def _evaluate_two_phase_gas(
             )
         else:
             regime = "Joule-Thomson Genleşmesinde Yoğuşma (2 Fazlı Akış)"
+            t_sat_str = f"{t_sat:.1f} °C" if t_sat is not None else "doyma sınırı"
             recommendations.append(
-                f"Vana çıkışında gaz sıcaklığı ({jt.t2_c:.1f} °C) doyma sıcaklığının ({t_sat:.1f} °C) altına inerek sıvı damlacıklarına yoğuşuyor!"
+                f"Vana çıkışında gaz sıcaklığı ({jt.t2_c:.1f} °C) doyma sıcaklığının ({t_sat_str}) altına inerek sıvı damlacıklarına yoğuşuyor!"
             )
         recommendations.append(
             "Boru hattı çıkışına sıvı ayrıştırıcı (knock-out drum / separator) veya gaz girişine ön ısıtıcı (gas preheater) konulmalıdır."
@@ -919,7 +921,7 @@ def _response(
 def _run_sizing(operation, *args, **kwargs) -> SizingResult:
     try:
         return operation(*args, **kwargs)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception:
         logger.exception("Sizing operation failed")
@@ -1054,7 +1056,7 @@ def liquid_properties(request: LiquidPropertiesRequest) -> dict[str, Any]:
     temperature_c = _temperature_or_400(request.temperature_value, temperature_unit)
     try:
         return _json_safe(evaluate_liquid_preset(request.preset, pressure_bar_a, temperature_c))
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -1106,7 +1108,7 @@ def convert(request: ConvertRequest) -> dict[str, Any]:
             )
             for value in values
         ]
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if any(not math.isfinite(value) for value in converted):
         raise HTTPException(status_code=400, detail="Dönüşüm sonucu geçersiz.")
@@ -1515,16 +1517,16 @@ def generate_markdown_report(req: MarkdownReportRequest) -> dict[str, str]:
 
 class MultiCaseInputItem(BaseModel):
     name: str
-    flow: float
-    p1_bar_a: float
-    p2_bar_a: float
-    temperature_c: float
+    flow: float = Field(..., gt=0, allow_inf_nan=False)
+    p1_bar_a: float = Field(..., gt=0, allow_inf_nan=False)
+    p2_bar_a: float = Field(..., gt=0, allow_inf_nan=False)
+    temperature_c: float = Field(..., ge=-273.15, le=2000.0, allow_inf_nan=False)
     extra_props: dict[str, Any] = Field(default_factory=dict)
 
 
 class MultiCaseRequest(BaseModel):
     service: str = "liquid"
-    cases: list[MultiCaseInputItem]
+    cases: list[MultiCaseInputItem] = Field(..., min_length=1, max_length=25)
     base_fluid_data: dict[str, Any]
     vendor: str = "fisher_globe_eqpct"
     flow_characteristic: str = "equal_percentage"
@@ -1563,22 +1565,22 @@ def size_multicase_endpoint(req: MultiCaseRequest) -> dict[str, Any]:
 
 
 class Flow2DRequest(BaseModel):
-    d1_mm: float = 50.0
-    d2_mm: float = 50.0
-    dn_mm: float = 50.0
-    p1_bar: float = 8.0
-    p2_bar: float = 5.0
-    pv_bar: float = 0.023
-    density_kg_m3: float = 998.0
-    flow_rate_m3_h: float = 25.0
-    opening_pct: float = 70.0
-    fl: float = 0.90
+    d1_mm: float = Field(50.0, gt=0, le=5000.0, allow_inf_nan=False)
+    d2_mm: float = Field(50.0, gt=0, le=5000.0, allow_inf_nan=False)
+    dn_mm: float = Field(50.0, gt=0, le=2000.0, allow_inf_nan=False)
+    p1_bar: float = Field(8.0, gt=0, allow_inf_nan=False)
+    p2_bar: float = Field(5.0, ge=0, allow_inf_nan=False)
+    pv_bar: float = Field(0.023, ge=0, allow_inf_nan=False)
+    density_kg_m3: float = Field(998.0, gt=0, allow_inf_nan=False)
+    flow_rate_m3_h: float = Field(25.0, ge=0, allow_inf_nan=False)
+    opening_pct: float = Field(70.0, ge=0, le=100.0, allow_inf_nan=False)
+    fl: float = Field(0.90, gt=0, le=1.0, allow_inf_nan=False)
     is_choked: bool = False
     fluid_type: str = "liquid"
-    viscosity_pa_s: float = 0.001
-    sonic_velocity_m_s: float = 1480.0
-    nx: int = 140
-    ny: int = 50
+    viscosity_pa_s: float = Field(0.001, gt=0, allow_inf_nan=False)
+    sonic_velocity_m_s: float = Field(1480.0, gt=0, allow_inf_nan=False)
+    nx: int = Field(140, ge=20, le=300)
+    ny: int = Field(50, ge=10, le=120)
     valve_type: str = "globe"
 
 

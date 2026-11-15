@@ -167,7 +167,7 @@ def calc_wide_open_relief_capacity(
             x_eff = x
             y = 1.0 - (x_eff / (3.0 * xt_actual))
 
-        flow_nm3h = (cv * 24.6 * (p1 * 100.0) * y * math.sqrt(x_eff)) / math.sqrt(mw * t_k * z)
+        flow_nm3h = (cv * 21.28 * (p1 * 100.0) * y * math.sqrt(x_eff)) / math.sqrt(mw * t_k * z)
         flow_val = flow_nm3h
         unit = "Nm\u00b3/h"
         notes.append(
@@ -176,17 +176,20 @@ def calc_wide_open_relief_capacity(
 
     else:
         rho = max(float(data.get("density_kg_m3", 5.0)), 0.01)
+        k = max(float(data.get("specific_heat_ratio", 1.30)), 1.01)
         xt = max(float(data.get("xt", 0.70)), 0.1)
+        fk = k / 1.40
+        xt_actual = xt * fk
         x = dp / p1
-        if x >= xt:
-            x_eff = xt
+        if x >= xt_actual:
+            x_eff = xt_actual
             y = 0.667
             is_choked = True
             notes.append("Buhar akışı vana tam açık durumda boğulma rejimindedir.")
         else:
             x_eff = x
-            y = 1.0 - (x_eff / (3.0 * xt))
-        flow_kgh = cv * 27.3 * y * math.sqrt(x_eff * (p1 * 100.0) * rho)
+            y = 1.0 - (x_eff / (3.0 * xt_actual))
+        flow_kgh = cv * 27.3 * y * math.sqrt(x_eff * p1 * rho)
         flow_val = flow_kgh
         unit = "kg/h"
         notes.append(

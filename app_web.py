@@ -183,7 +183,7 @@ def tooltip_label(label: str, help_text: str, key: str | None = None) -> None:
     import html
     safe_label = html.escape(label)
     safe_text = html.escape(help_text)
-    key_attr = f' id="{key}"' if key else ""
+    key_attr = f' id="{html.escape(key, quote=True)}"' if key else ""
     st.markdown(
         f'<div class="tooltip-container">'
         f'  <span class="help-label">{safe_label}</span>'
@@ -240,7 +240,8 @@ def _apply_pending_project_load() -> None:
     for key, value in data.items():
         if key in {"service", "vendor_key"} or key.endswith("_unit"):
             continue
-        st.session_state[key] = value
+        if key in st.session_state or key.startswith(("liquid_", "gas_", "steam_")):
+            st.session_state[key] = value
     if "vendor_key" in data:
         st.session_state.vendor_key = data["vendor_key"]
     service = str(pending.get("service") or data.get("service") or "liquid").lower()
@@ -551,9 +552,10 @@ def render_result(result: SizingResult) -> None:
             else:
                 st.info("Seçilen filtre kriterlerine uygun model bulunamadı.")
 
+    design_cv = float(result["required_cv"]) * (1.0 + max(float(result.get("design_margin_pct", 0.0)), 0.0) / 100.0)
     curve = generate_characteristic_curve(
         rated_cv=float(result["rated_cv"]),
-        required_cv=float(result["required_cv"]),
+        required_cv=design_cv,
         characteristic=char_type,
     )
     with st.expander("Vana Karakteristik Eğrisi & Kontrol Analizi (IEC 60534-2-4)", expanded=True):
@@ -1041,6 +1043,7 @@ def render_liquid_section(vendor_key: str) -> tuple[dict | None, dict]:
                 fd=vendor.fd or 1.0,
                 pipe_inlet_diameter_mm=pipe_in_mm,
                 pipe_outlet_diameter_mm=pipe_out_mm,
+                temperature_c=temperature_c,
             ),
             valve_series=list(vendor.sizes),
             valve_meta=_vendor_meta(vendor_key),
@@ -2067,8 +2070,14 @@ def main() -> None:
             if pack_service == "liquid"
             else (st.session_state.get("gas_preset", "Doğal Gaz") if pack_service == "gas" else "Buhar")
         )
-        pack_temp = float(st.session_state.get(f"{pack_service}_temp_c", 25.0))
-        pack_pres = float(st.session_state.get(f"{pack_service}_p1", 10.0))
+        pack_temp = temperature_to_c(
+            float(st.session_state.get(f"{pack_service}_temp_c", 25.0)),
+            _unit_key(st.session_state.get(f"{pack_service}_temp_unit", "C"), TEMPERATURE_UNITS),
+        )
+        pack_pres = pressure_to_bar_a(
+            float(st.session_state.get(f"{pack_service}_p1", 10.0)),
+            _unit_key(st.session_state.get(f"{pack_service}_pres_unit", "bar_a"), PRESSURE_UNITS),
+        )
 
         pk_col1, pk_col2 = st.columns(2)
         with pk_col1:
@@ -2106,8 +2115,14 @@ def main() -> None:
 
         cur_s = st.session_state.service.lower()
         res_cv = float(st.session_state.last_result["rated_cv"]) if st.session_state.last_result else 50.0
-        res_p1 = float(st.session_state.get(f"{cur_s}_p1", 10.0))
-        res_p2 = float(st.session_state.get(f"{cur_s}_p2", 4.0))
+        res_p1 = pressure_to_bar_a(
+            float(st.session_state.get(f"{cur_s}_p1", 10.0)),
+            _unit_key(st.session_state.get(f"{cur_s}_pres_unit", "bar_a"), PRESSURE_UNITS),
+        )
+        res_p2 = pressure_to_bar_a(
+            float(st.session_state.get(f"{cur_s}_p2", 4.0)),
+            _unit_key(st.session_state.get(f"{cur_s}_pres_unit", "bar_a"), PRESSURE_UNITS),
+        )
 
         bp_c1, bp_c2 = st.columns(2)
         with bp_c1:
@@ -2150,7 +2165,10 @@ def main() -> None:
         from valve_selection import recommend_alloy_material, recommend_bonnet_type
 
         mat_srv = st.session_state.service.lower()
-        mat_temp = float(st.session_state.get(f"{mat_srv}_temp_c", 25.0))
+        mat_temp = temperature_to_c(
+            float(st.session_state.get(f"{mat_srv}_temp_c", 25.0)),
+            _unit_key(st.session_state.get(f"{mat_srv}_temp_unit", "C"), TEMPERATURE_UNITS),
+        )
         mat_fluid = st.text_input(
             "Akışkan",
             value="Doğal Gaz" if mat_srv == "gas" else ("Su" if mat_srv == "liquid" else "Buhar"),

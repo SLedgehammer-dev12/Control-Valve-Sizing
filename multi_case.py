@@ -236,33 +236,38 @@ def design_split_range_valves(
 
     min_case = min(cases, key=lambda c: c.flow)
     max_case = max(cases, key=lambda c: c.flow)
+    ref_valve = min(series, key=lambda v: abs(v.dn_mm - (pipe_inlet_mm or series[0].dn_mm)))
 
     inp_min = _build_case_input(service, min_case, base_fluid_data, pipe_inlet_mm, pipe_outlet_mm)
-    res_min = _evaluate_single_case(service, inp_min, series[-1], flow_characteristic, rangeability)
+    res_min = _evaluate_single_case(service, inp_min, ref_valve, flow_characteristic, rangeability)
     cv_min_req = float(res_min.required_cv)
 
     inp_max = _build_case_input(service, max_case, base_fluid_data, pipe_inlet_mm, pipe_outlet_mm)
-    res_max = _evaluate_single_case(service, inp_max, series[-1], flow_characteristic, rangeability)
+    res_max = _evaluate_single_case(service, inp_max, ref_valve, flow_characteristic, rangeability)
     cv_max_req = float(res_max.required_cv)
 
     if cv_min_req <= 0 or cv_max_req <= 0:
         return None
 
+    def _calc_open_pct(cv_req: float, cv_rated: float) -> float:
+        ratio = min(max(cv_req / max(cv_rated, 1e-9), 1e-4), 1.0)
+        if flow_characteristic == "linear":
+            return ratio * 100.0
+        if flow_characteristic == "quick_opening":
+            return (ratio ** 2) * 100.0
+        return (1.0 + math.log(ratio) / math.log(max(rangeability, 10.0))) * 100.0
+
     small_valves = [v for v in series if v.cv_rated >= cv_min_req * 1.3]
     small_valve = small_valves[0] if small_valves else series[0]
 
-    ratio_min = min(cv_min_req / small_valve.cv_rated, 1.0)
-    open_min = (1.0 + math.log(max(ratio_min, 1e-4)) / math.log(rangeability)) * 100.0
-    open_min = max(open_min, 12.0)
+    open_min = max(_calc_open_pct(cv_min_req, small_valve.cv_rated), 12.0)
 
     large_needed = max(cv_max_req - small_valve.cv_rated, cv_max_req * 0.70)
     large_valves = [v for v in series if v.cv_rated >= large_needed * 1.15 and v.dn_mm >= small_valve.dn_mm]
     large_valve = large_valves[0] if large_valves else series[-1]
 
     total_cv = small_valve.cv_rated + large_valve.cv_rated
-    ratio_max = min(cv_max_req / total_cv, 1.0)
-    open_max = (1.0 + math.log(max(ratio_max, 1e-4)) / math.log(rangeability)) * 100.0
-    open_max = max(open_max, 50.0)
+    open_max = max(_calc_open_pct(cv_max_req, total_cv), 50.0)
 
     r_combined = rangeability * (1.0 + large_valve.cv_rated / max(small_valve.cv_rated, 0.01))
 

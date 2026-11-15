@@ -105,6 +105,8 @@ def simulate_flow_2d(
 ) -> Flow2DSimulationResult:
     """Compute 2D axial flow geometry, velocity vectors, and pressure field scaled to actual dimensions."""
     # shortcut: 2D planar axisymmetry used instead of full 3D RANS, upgrade when GPU-WASM solver integrated
+    nx = max(20, min(int(nx), 300))
+    ny = max(10, min(int(ny), 120))
     d1 = max(10.0, float(d1_mm))
     d2 = max(10.0, float(d2_mm))
     dn = max(10.0, float(dn_mm))

@@ -134,17 +134,18 @@ def build_isa20_datasheet(
             )
     else:
         vel = sizing_result.get("velocity", {})
+        extra = sizing_result.get("extra") or sizing_result
         case_rows.append(
             ProcessConditionRow(
                 case_name="Normal (Duty)",
-                flow=float(sizing_result.get("extra", {}).get("flow", 100.0)),
+                flow=float(extra.get("flow", 100.0)),
                 flow_unit="m3/h" if service_type.lower() == "liquid" else ("Nm3/h" if service_type.lower() == "gas" else "kg/h"),
-                p1_bar_a=float(sizing_result.get("extra", {}).get("p1", 5.0)),
-                p2_bar_a=float(sizing_result.get("extra", {}).get("p2", 3.0)),
+                p1_bar_a=float(extra.get("p1", 5.0)),
+                p2_bar_a=float(extra.get("p2", 3.0)),
                 delta_p_bar=float(sizing_result.get("delta_p_bar", 2.0)),
-                temperature_c=float(sizing_result.get("extra", {}).get("temperature_c", 25.0)),
-                density_or_mw=float(sizing_result.get("extra", {}).get("density", 998.0)),
-                viscosity_cp=float(sizing_result.get("extra", {}).get("viscosity_cp", 1.0)),
+                temperature_c=float(extra.get("temperature_c", 25.0)),
+                density_or_mw=float(extra.get("density", 998.0)),
+                viscosity_cp=float(extra.get("viscosity_cp", 1.0)),
                 calculated_cv=float(sizing_result.get("required_cv", 0.0)),
                 opening_percent=float(sizing_result.get("opening_percent", 0.0)),
                 noise_dba=sizing_result.get("noise_db"),
@@ -173,14 +174,15 @@ def build_isa20_datasheet(
     if packing_guidance and packing_guidance.nace_mr0175_compliant:
         notes.append("Ekşi gaz servisi için tüm ıslak parçalar NACE MR0175 / ISO 15156 standardına uygun olmalıdır.")
 
+    extra = sizing_result.get("extra") or sizing_result
     if bonnet_type in ("Standard", "Standart"):
         from valve_selection import recommend_bonnet_type
 
-        temp_val = float(sizing_result.get("extra", {}).get("temperature_c", 25.0))
+        temp_val = float(extra.get("temperature_c", 25.0))
         bonnet_type = recommend_bonnet_type(temp_val, service_type, fluid_name)
 
     vel_val = sizing_result.get("velocity", {}).get("pipe_out_m_s")
-    dens_val = float(sizing_result.get("extra", {}).get("density", 1000.0))
+    dens_val = float(extra.get("density", 1000.0))
     if vel_val:
         from safety_piping import check_erosional_velocity
 
@@ -192,8 +194,8 @@ def build_isa20_datasheet(
             )
 
     rated_cv = float(sizing_result.get("rated_cv", 0.0))
-    p1_val = float(sizing_result.get("extra", {}).get("p1", 5.0))
-    p2_val = float(sizing_result.get("extra", {}).get("p2", 3.0))
+    p1_val = float(extra.get("p1", 5.0))
+    p2_val = float(extra.get("p2", 3.0))
     if rated_cv > 0:
         from safety_piping import calc_wide_open_relief_capacity
 
@@ -202,7 +204,7 @@ def build_isa20_datasheet(
             rated_cv=rated_cv,
             inlet_pressure_bar_a=p1_val,
             relief_pressure_bar_a=p2_val * 1.1,
-            fluid_data=sizing_result.get("extra", {}),
+            fluid_data=extra,
         )
         notes.append(
             f"API 520 Wide-Open Arıza Tahliye Kapasitesi (PSV Load): "

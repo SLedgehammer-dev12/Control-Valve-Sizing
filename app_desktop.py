@@ -48,7 +48,8 @@ class ToolTip:
         self.widget.bind("<Button-1>", self._on_leave)
 
     def _show_tooltip(self, _event):
-        x, y, _, _ = self.widget.bbox("insert")
+        bbox = self.widget.bbox("insert")
+        x, y, _, _ = bbox if bbox else (0, 0, 0, 0)
         if self.widget.winfo_width() > 0:
             x = self.widget.winfo_rootx() + 25
             y = self.widget.winfo_rooty() + 25
@@ -221,7 +222,14 @@ class ValveSizingApp:
 
         # Klavye kısayolları: Enter = Hesapla, Esc = Varsayılana Sıfırla
         self.root.bind("<Return>", lambda _event: self._calculate())
-        self.root.bind("<Escape>", lambda _event: self._reset_to_defaults())
+        self.root.bind(
+            "<Escape>",
+            lambda _event: (
+                self._reset_to_defaults()
+                if messagebox.askyesno("Sifirla", "Tum girdileri varsayilan degerlere sifirlamak istiyor musunuz?")
+                else None
+            ),
+        )
 
     def _reset_to_defaults(self) -> None:
         """Reset all input variables to their initial default values."""
@@ -1112,10 +1120,11 @@ class ValveSizingApp:
                 vapor_pressure_bar_a=pv,
                 critical_pressure_bar_a=pc,
                 viscosity_pa_s=self.inputs["liquid_mu"].get(),
-                fl=vendor.fl or self.inputs["liquid_fl"].get(),
-                fd=vendor.fd or self.inputs["liquid_fd"].get(),
+                fl=self.inputs["liquid_fl"].get() or vendor.fl or 0.9,
+                fd=self.inputs["liquid_fd"].get() or vendor.fd or 1.0,
                 pipe_inlet_diameter_mm=self.inputs["liquid_pipe_in_mm"].get(),
                 pipe_outlet_diameter_mm=self.inputs["liquid_pipe_out_mm"].get(),
+                temperature_c=temp_c,
             ),
             valve_series=list(vendor.sizes),
             valve_meta=self._vendor_meta_for_service(vendor, "liquid"),
@@ -1165,7 +1174,7 @@ class ValveSizingApp:
                 z=z_factor,
                 fl=vendor.fl or 0.9,
                 fd=vendor.fd or 1.0,
-                xt=vendor.xt or self.inputs["gas_xt"].get(),
+                xt=self.inputs["gas_xt"].get() or vendor.xt or 0.72,
                 pipe_inlet_diameter_mm=self.inputs["gas_pipe_in_mm"].get(),
                 pipe_outlet_diameter_mm=self.inputs["gas_pipe_out_mm"].get(),
             ),
@@ -1266,8 +1275,9 @@ class ValveSizingApp:
             if entry not in self._result_history:
                 self._result_history = [entry, *self._result_history][:3]
         char_name = self.flow_characteristic.get()
+        design_cv = result["required_cv"] * (1.0 + max(float(result.get("design_margin_pct", 0.0)), 0.0) / 100.0)
         op_analysis = evaluate_operating_point(
-            required_cv=result["required_cv"],
+            required_cv=design_cv,
             rated_cv=result["rated_cv"],
             characteristic=char_name,
         )
@@ -1599,17 +1609,17 @@ class ValveSizingApp:
         ).grid(row=0, column=1, sticky="ew", pady=4)
 
         ttk.Label(frame, text="Giris Basinci P1 [bar]:").grid(row=1, column=0, sticky="w", pady=4)
-        p1_val = float(self.inputs["gas_p1"].get() if self.service_type.get() == "gas" else 50.0)
+        p1_val = pressure_to_bar_a(float(self.inputs["gas_p1"].get()), self.gas_pres_unit.get()) if self.service_type.get() == "gas" else 50.0
         p1_var = tk.DoubleVar(value=p1_val)
         ttk.Entry(frame, textvariable=p1_var).grid(row=1, column=1, sticky="ew", pady=4)
 
         ttk.Label(frame, text="Cikis Basinci P2 [bar]:").grid(row=2, column=0, sticky="w", pady=4)
-        p2_val = float(self.inputs["gas_p2"].get() if self.service_type.get() == "gas" else 10.0)
+        p2_val = pressure_to_bar_a(float(self.inputs["gas_p2"].get()), self.gas_pres_unit.get()) if self.service_type.get() == "gas" else 10.0
         p2_var = tk.DoubleVar(value=p2_val)
         ttk.Entry(frame, textvariable=p2_var).grid(row=2, column=1, sticky="ew", pady=4)
 
         ttk.Label(frame, text="Giris Sicakligi T1 [\u00b0C]:").grid(row=3, column=0, sticky="w", pady=4)
-        t1_val = float(self.inputs["gas_temp_c"].get() if self.service_type.get() == "gas" else 20.0)
+        t1_val = temperature_to_c(float(self.inputs["gas_temp_c"].get()), self.gas_temp_unit.get()) if self.service_type.get() == "gas" else 20.0
         t1_var = tk.DoubleVar(value=t1_val)
         ttk.Entry(frame, textvariable=t1_var).grid(row=3, column=1, sticky="ew", pady=4)
 
@@ -1946,8 +1956,10 @@ class ValveSizingApp:
         cur_service = self.service_type.get()
         p1_key = f"{cur_service}_p1"
         t_key = f"{cur_service}_temp_c"
-        p_init = float(self.inputs.get(p1_key, tk.StringVar(value="10.0")).get())
-        t_init = float(self.inputs.get(t_key, tk.StringVar(value="25.0")).get())
+        pres_u = getattr(self, f"{cur_service}_pres_unit").get()
+        temp_u = getattr(self, f"{cur_service}_temp_unit").get()
+        p_init = pressure_to_bar_a(float(self.inputs.get(p1_key, tk.StringVar(value="10.0")).get()), pres_u)
+        t_init = temperature_to_c(float(self.inputs.get(t_key, tk.StringVar(value="25.0")).get()), temp_u)
 
         ttk.Label(frame, text="Akiskan Tipi:").grid(row=0, column=0, sticky="w", pady=3)
         fluid_var = tk.StringVar(value="Su" if cur_service == "liquid" else ("Dogal Gaz" if cur_service == "gas" else "Buhar"))
@@ -2113,8 +2125,9 @@ class ValveSizingApp:
         frame.pack(fill="both", expand=True)
 
         cur_service = self.service_type.get()
-        p1_val = float(self.inputs.get(f"{cur_service}_p1", tk.StringVar(value="10.0")).get())
-        p2_val = float(self.inputs.get(f"{cur_service}_p2", tk.StringVar(value="5.0")).get())
+        pres_u = getattr(self, f"{cur_service}_pres_unit").get()
+        p1_val = pressure_to_bar_a(float(self.inputs.get(f"{cur_service}_p1", tk.StringVar(value="10.0")).get()), pres_u)
+        p2_val = pressure_to_bar_a(float(self.inputs.get(f"{cur_service}_p2", tk.StringVar(value="5.0")).get()), pres_u)
         cv_val = float(self.last_result["rated_cv"]) if hasattr(self, "last_result") and self.last_result else 50.0
 
         ttk.Label(frame, text="Vana Rated Cv:").grid(row=0, column=0, sticky="w", pady=3)
@@ -2200,7 +2213,8 @@ class ValveSizingApp:
         frame.pack(fill="both", expand=True)
 
         cur_service = self.service_type.get()
-        t_val = float(self.inputs.get(f"{cur_service}_temp_c", tk.StringVar(value="25.0")).get())
+        temp_u = getattr(self, f"{cur_service}_temp_unit").get()
+        t_val = temperature_to_c(float(self.inputs.get(f"{cur_service}_temp_c", tk.StringVar(value="25.0")).get()), temp_u)
 
         ttk.Label(frame, text="Akiskan Adi:").grid(row=0, column=0, sticky="w", pady=3)
         fluid_var = tk.StringVar(value="Dogal Gaz" if cur_service == "gas" else ("Su" if cur_service == "liquid" else "Buhar"))

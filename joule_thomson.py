@@ -50,8 +50,11 @@ def _resolve_coolprop_fluid_name(fluid: str) -> str:
     mapping = {
         "Methane": "Methane",
         "NaturalGas": "Methane",
+        "Natural Gas": "Methane",
         "Dogalgaz": "Methane",
         "Doğalgaz": "Methane",
+        "Dogal Gaz": "Methane",
+        "Doğal Gaz": "Methane",
         "Nitrogen": "Nitrogen",
         "Azot": "Nitrogen",
         "Oxygen": "Oxygen",

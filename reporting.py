@@ -374,13 +374,18 @@ def build_safety_piping_report(
 
 
 def _pdf_safe(text: str) -> str:
-    """Replace Turkish glyphs absent from fpdf2 core fonts (Latin-1)."""
-    return (
+    """Replace Turkish and Unicode glyphs absent from fpdf2 core fonts (Latin-1)."""
+    cleaned = (
         str(text)
         .replace("İ", "I").replace("ı", "i")
         .replace("Ğ", "G").replace("ğ", "g")
         .replace("Ş", "S").replace("ş", "s")
+        .replace("—", "-").replace("–", "-")
+        .replace("Δ", "d").replace("σ", "sigma").replace("ρ", "rho")
+        .replace("≥", ">=").replace("≤", "<=")
+        .replace("⚠️", "[!]").replace("⚠", "[!]")
     )
+    return cleaned.encode("latin-1", "replace").decode("latin-1")
 
 
 def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingResult) -> bytes:
@@ -544,7 +549,7 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
             pdf.set_x(col_x)
             pdf.cell(col_w[0], 5, f"{op_pt.opening_pct:.0f}", border=1, align="C")
             pdf.cell(col_w[1], 6, f"{op_pt.cv:.3f}", border=1, align="C")
-            pdf.cell(col_w[2], 6, f"{op_pt.cv:.3f}", border=1, align="C")
+            pdf.cell(col_w[2], 6, f"{op_pt.kv:.3f}", border=1, align="C")
             pdf.ln(6)
         pdf.ln(2)
 

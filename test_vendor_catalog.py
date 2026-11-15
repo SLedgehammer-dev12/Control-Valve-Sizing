@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 from valve_sizing import ValveSize
@@ -241,11 +243,11 @@ def test_allowable_leakage_rate():
     rate_ii = allowable_leakage_rate(rated_cv=100.0, leakage_class="II", delta_p_bar=1.0)
     assert rate_ii["class"] == "II"
     assert rate_ii["rate_unit"] == "L/min"
-    assert rate_ii["max_rate"] == pytest.approx(0.005 * 100.0 * 3.785, rel=1e-3)
+    assert rate_ii["max_rate"] == pytest.approx(0.005 * 100.0 * math.sqrt(14.5038) * 3.785, rel=1e-3)
 
     rate_iv = allowable_leakage_rate(rated_cv=100.0, leakage_class="IV", delta_p_bar=1.0)
     assert rate_iv["class"] == "IV"
-    assert rate_iv["max_rate"] == pytest.approx(0.0001 * 100.0 * 3.785, rel=1e-3)
+    assert rate_iv["max_rate"] == pytest.approx(0.0001 * 100.0 * math.sqrt(14.5038) * 3.785, rel=1e-3)
 
     rate_v = allowable_leakage_rate(rated_cv=100.0, leakage_class="V", port_diameter_mm=50.8, delta_p_bar=10.0)
     assert rate_v["class"] == "V"

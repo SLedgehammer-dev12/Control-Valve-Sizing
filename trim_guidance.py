@@ -258,7 +258,7 @@ def design_multistage_cavitation_trim(
     if requested_stages is not None and requested_stages >= 1:
         n_stages = max(1, min(6, int(requested_stages)))
     elif sigma_single > 1.5:
-        n_stages = 1
+        n_stages = min_stages
     elif sigma_single > 1.1:
         n_stages = max(2, min_stages)
     else:

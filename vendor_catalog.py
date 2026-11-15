@@ -722,7 +722,7 @@ def find_catalog_matches(
             if flow_characteristic == "linear":
                 opening = ratio * 100.0
             elif flow_characteristic == "quick_opening":
-                opening = math.sqrt(ratio) * 100.0
+                opening = (ratio ** 2) * 100.0
             else:
                 r = max(rangeability, 10.0)
                 opening = (1.0 + math.log(ratio) / math.log(r)) * 100.0

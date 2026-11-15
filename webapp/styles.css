@@ -148,6 +148,16 @@ b { color: var(--text); font-weight: 650; }
   border-color: var(--accent);
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.13);
 }
+[data-theme="light"] .field input,
+[data-theme="light"] .field select,
+[data-theme="light"] .unit-row select {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #cbd5e1;
+}
+[data-theme="light"] .controllability-band-wrap {
+  background: #f8fafc;
+}
 input[type="range"] { accent-color: var(--accent); padding: 0; background: transparent; }
 .check-line { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.82rem; margin-top: 6px; }
 .check-line input { accent-color: var(--accent); width: 16px; height: 16px; }

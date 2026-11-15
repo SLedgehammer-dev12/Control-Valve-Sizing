@@ -601,15 +601,40 @@ function switchToService(targetService, options = {}) {
   scheduleRecalc();
 }
 
+function _toBarA(val, unit) {
+  const v = Number(val);
+  if (!Number.isFinite(v)) return v;
+  switch (unit) {
+    case "bar_g": return v + 1.01325;
+    case "psi_a": return v * 0.0689476;
+    case "psi_g": return v * 0.0689476 + 1.01325;
+    case "kpa_a": return v / 100.0;
+    case "kpa_g": return v / 100.0 + 1.01325;
+    case "mpa_a": return v * 10.0;
+    case "mpa_g": return v * 10.0 + 1.01325;
+    default: return v;
+  }
+}
+
+function _toCelsius(val, unit) {
+  const v = Number(val);
+  if (!Number.isFinite(v)) return v;
+  if (unit === "F") return (v - 32.0) * (5.0 / 9.0);
+  if (unit === "K") return v - 273.15;
+  return v;
+}
+
 function checkSteamPhase() {
   if (state.service !== "steam") return;
   let p1;
   let p2;
   let t;
   try {
-    p1 = numberValue("steam-p1");
-    p2 = numberValue("steam-p2");
-    t = numberValue("steam-temperature");
+    const presUnit = $(SERVICE_UNIT.steam.pressure)?.value || "bar_a";
+    const tempUnit = $(SERVICE_UNIT.steam.temperature)?.value || "C";
+    p1 = _toBarA(numberValue("steam-p1"), presUnit);
+    p2 = _toBarA(numberValue("steam-p2"), presUnit);
+    t = _toCelsius(numberValue("steam-temperature"), tempUnit);
   } catch {
     return;
   }
@@ -1642,7 +1667,7 @@ function renderDiagnostics(data) {
   const cavitFill = $("cavit-fill");
   const cavitBadge = $("cavit-badge");
   const cavitDesc = $("cavit-desc");
-  const sigma = Number(data.cavitation_index || data.sigma || 2.5);
+  const sigma = Number(data.cavitation_index ?? data.two_phase_analysis?.sigma ?? data.sigma ?? 2.5);
   if (cavitFill && cavitBadge && cavitDesc) {
     if (data.is_flashing || data.flashing_flag) {
       cavitFill.style.width = "100%";
@@ -1696,14 +1721,15 @@ function renderDiagnostics(data) {
     }
   }
 
-  const vIn = Number(data.velocity?.inlet_m_s ?? data.velocity_inlet_m_s ?? 2.4);
-  const vOut = Number(data.velocity?.outlet_m_s ?? data.velocity_outlet_m_s ?? 3.2);
-  const vLimit = Number(data.velocity?.api_14e_limit_m_s ?? data.api_14e_limit_m_s ?? 8.0);
+  const vIn = Number(data.velocity?.pipe_in_m_s ?? data.velocity?.inlet_m_s ?? data.velocity_inlet_m_s ?? 0);
+  const vOut = Number(data.velocity?.pipe_out_m_s ?? data.velocity?.outlet_m_s ?? data.velocity_outlet_m_s ?? 0);
+  const rhoForLimit = Number(data.density ?? data.fluid?.density_kg_m3 ?? 998);
+  const vLimit = Number(data.velocity?.api_14e_limit_m_s ?? data.api_14e_limit_m_s ?? (122.0 / Math.sqrt(Math.max(rhoForLimit, 0.1))));
   const velBadge = $("velocity-badge");
   const velDesc = $("velocity-desc");
   const velFill = $("velocity-fill");
   if (velBadge && velDesc && velFill) {
-    velFill.style.width = `${Math.min(Math.max((vOut / vLimit) * 100, 10), 100)}%`;
+    velFill.style.width = `${Math.min(Math.max((vOut / Math.max(vLimit, 0.1)) * 100, 10), 100)}%`;
     if (vOut > vLimit) {
       velFill.style.background = "#ef4444";
       velBadge.textContent = `Aşınma Riski (${display(vOut, 1)} m/s)`;
@@ -1713,34 +1739,35 @@ function renderDiagnostics(data) {
       velFill.style.background = "#22c55e";
       velBadge.textContent = `${display(vOut, 1)} m/s (Uygun)`;
       velBadge.className = "diag-badge ok";
-      velDesc.textContent = `Giriş: ${display(vIn, 1)} m/s, Çıkış: ${display(vOut, 1)} m/s (API 14E sınırı: ${display(vLimit, 1)} m/s). Hız sınırları dahilindedir.`;
+      velDesc.textContent = `Çıkış: ${display(vOut, 1)} m/s (API 14E sınırı: ${display(vLimit, 1)} m/s). Hız sınırları dahilindedir.`;
     }
   }
 
   const actSel = data.actuator_selection || data.actuator || {};
-  const thrustN = Number(actSel.required_thrust_n ?? actSel.total_thrust_n ?? 4200);
-  const failSafe = actSel.fail_safe || "Yay Kapatır (Fail Close)";
+  const thrustN = Number(data.actuator_thrust_n ?? actSel.required_thrust_n ?? actSel.total_thrust_n ?? 0);
+  const failSafe = data.valve_spec?.fail_safe || actSel.fail_safe || "Prosese Göre (FC/FO)";
   if ($("actuator-badge") && $("actuator-desc")) {
     $("actuator-badge").textContent = `${(thrustN / 1000).toFixed(1)} kN`;
-    $("actuator-desc").textContent = `Önerilen Aktüatör: ${actSel.recommended_size || 'Pnömatik Diyafram / Piston'}, Emniyet Konumu: ${failSafe}, Strok: ${display(actSel.stroke_mm || 25, 0)} mm.`;
+    $("actuator-desc").textContent = `Önerilen Aktüatör: ${actSel.model || actSel.recommended_size || "Pnömatik Diyafram / Piston"}, Emniyet Konumu: ${failSafe}.`;
   }
 
   const jtCard = $("diag-jt");
   if (jtCard) {
-    if (state.service === "gas") {
+    const jtDt = data.joule_thomson_dt_c;
+    const jtOut = data.temperature_outlet_c;
+    if (state.service === "gas" && jtDt != null && jtOut != null) {
       jtCard.hidden = false;
-      const deltaT = Number(data.joule_thomson_dt_c ?? 3.8);
-      const tOut = Number(data.temperature_outlet_c ?? 16.2);
-      $("jt-badge").textContent = `ΔT = -${display(deltaT, 1)} °C`;
-      $("jt-desc").textContent = `İzentlapik genleşme sonucu tahmini çıkış sıcaklığı ${display(tOut, 1)} °C. Hidrat riski: ${tOut < 5 ? "DİKKAT (Hat ısıtması önerilir)" : "Düşük"}.`;
+      $("jt-badge").textContent = `ΔT = -${display(Number(jtDt), 1)} °C`;
+      $("jt-desc").textContent = `İzentalpik genleşme sonucu tahmini çıkış sıcaklığı ${display(Number(jtOut), 1)} °C. Hidrat riski: ${Number(jtOut) < 5 ? "DİKKAT (Hat ısıtması önerilir)" : "Düşük"}.`;
     } else {
       jtCard.hidden = true;
     }
   }
 
   if ($("packing-badge") && $("packing-desc")) {
-    $("packing-badge").textContent = "ISO 15848-1 BH";
-    $("packing-desc").textContent = "Canlı Yüklemeli (Live-loaded) PTFE Chevron V-Halkaları. Kaçak emisyonu: Sınıf BH / TA-Luft sertifikalı.";
+    const packingClass = data.valve_spec?.packing_standard || "ISO 15848-1 BH";
+    $("packing-badge").textContent = packingClass;
+    $("packing-desc").textContent = data.valve_spec?.packing_note || "Canlı Yüklemeli (Live-loaded) PTFE Chevron V-Halkaları. Kaçak emisyonu: Sınıf BH / TA-Luft sertifikalı.";
   }
 }
 
@@ -2194,17 +2221,17 @@ async function updateFlow2D(data) {
       d1_mm: pipeIn,
       d2_mm: pipeOut,
       dn_mm: valveDn,
-      p1_bar: Number(data.p1_bar_a) || 8.0,
-      p2_bar: Number(data.p2_bar_a) || 5.0,
-      pv_bar: Number(data.vapor_pressure_bar_a ?? data.fluid?.vapor_pressure) || 0.023,
-      density_kg_m3: Number(data.density_kg_m3 ?? data.fluid?.density) || 998.0,
-      flow_rate_m3_h: Number(data.flow_rate_m3_h ?? data.volumetric_flow_m3_h) || 25.0,
+      p1_bar: Number(data.p1 ?? data.p1_bar_a ?? data.fluid?.p1_bar_a) || 8.0,
+      p2_bar: Number(data.p2 ?? data.p2_bar_a ?? data.fluid?.p2_bar_a) || 5.0,
+      pv_bar: Number(data.pv ?? data.vapor_pressure_bar_a ?? data.fluid?.vapor_pressure_bar_a) || 0.023,
+      density_kg_m3: Number(data.density ?? data.density_kg_m3 ?? data.fluid?.density_kg_m3) || 998.0,
+      flow_rate_m3_h: Number(data.volumetric_flow_m3_h ?? data.flow_rate_m3_h ?? data.fluid?.flow_m3h) || 25.0,
       opening_pct: Number(data.opening_percent) || 70.0,
       fl: Number(data.fl) || 0.90,
       is_choked: Boolean(data.is_choked),
-      fluid_type: data.service || "liquid",
-      viscosity_pa_s: Number(data.viscosity_pa_s ?? data.fluid?.viscosity) || 0.001,
-      sonic_velocity_m_s: Number(data.fluid?.speed_of_sound) || (data.service === "gas" ? 340.0 : 1480.0),
+      fluid_type: data.service || state.service || "liquid",
+      viscosity_pa_s: Number(data.viscosity_pa_s ?? data.fluid?.viscosity_pa_s) || 0.001,
+      sonic_velocity_m_s: Number(data.velocity?.speed_of_sound_m_s ?? data.fluid?.speed_of_sound) || (state.service === "liquid" ? 1480.0 : 340.0),
       nx: 140,
       ny: 50,
       valve_type: state.flow2dType || $("flow2d-type")?.value || "globe",
@@ -2642,12 +2669,19 @@ function exportProject() {
   const p1Val = Number($(s === "liquid" ? "liquid-p1" : (s === "gas" ? "gas-p1" : "steam-p1"))?.value) || 8;
   const p2Val = Number($(s === "liquid" ? "liquid-p2" : (s === "gas" ? "gas-p2" : "steam-p2"))?.value) || 5;
 
+  const tempVal = Number($(`${s}-temperature`)?.value);
+  const pipeInVal = Number($(`${s}-pipe-in`)?.value);
+  const pipeOutVal = Number($(`${s}-pipe-out`)?.value);
+
   const data = {
     [`${s}_flow_m3h`]: flowVal,
     [`${s}_flow_nm3h`]: flowVal,
     [`${s}_flow_kgh`]: flowVal,
     [`${s}_p1`]: p1Val,
     [`${s}_p2`]: p2Val,
+    [`${s}_temp_c`]: Number.isFinite(tempVal) ? tempVal : 25,
+    [`${s}_pipe_in_mm`]: Number.isFinite(pipeInVal) && pipeInVal > 0 ? pipeInVal : undefined,
+    [`${s}_pipe_out_mm`]: Number.isFinite(pipeOutVal) && pipeOutVal > 0 ? pipeOutVal : undefined,
     [`${s}_flow_unit`]: $(SERVICE_UNIT[s].flow)?.value || "m3h",
     [`${s}_pres_unit`]: $(SERVICE_UNIT[s].pressure)?.value || "bar_a",
     [`${s}_temp_unit`]: $(SERVICE_UNIT[s].temperature)?.value || "C",
@@ -2713,6 +2747,9 @@ function populateFormFromProject(payload) {
   if (flowVal !== undefined && $(`${s}-flow`)) $(`${s}-flow`).value = String(flowVal);
   if (d[`${s}_p1`] !== undefined && $(`${s}-p1`)) $(`${s}-p1`).value = String(d[`${s}_p1`]);
   if (d[`${s}_p2`] !== undefined && $(`${s}-p2`)) $(`${s}-p2`).value = String(d[`${s}_p2`]);
+  if (d[`${s}_temp_c`] !== undefined && $(`${s}-temperature`)) $(`${s}-temperature`).value = String(d[`${s}_temp_c`]);
+  if (d[`${s}_pipe_in_mm`] !== undefined && $(`${s}-pipe-in`)) $(`${s}-pipe-in`).value = String(d[`${s}_pipe_in_mm`]);
+  if (d[`${s}_pipe_out_mm`] !== undefined && $(`${s}-pipe-out`)) $(`${s}-pipe-out`).value = String(d[`${s}_pipe_out_mm`]);
 
   if (d[`${s}_flow_unit`] && $(SERVICE_UNIT[s].flow)) $(SERVICE_UNIT[s].flow).value = d[`${s}_flow_unit`];
   if (d[`${s}_pres_unit`] && $(SERVICE_UNIT[s].pressure)) $(SERVICE_UNIT[s].pressure).value = d[`${s}_pres_unit`];
@@ -2788,19 +2825,22 @@ async function evaluateMultiCase() {
     return;
   }
   const s = state.service;
+  const presUnit = $(SERVICE_UNIT[s].pressure)?.value || "bar_a";
+  const tempUnit = $(SERVICE_UNIT[s].temperature)?.value || "C";
   const normFlow = Number($(s === "liquid" ? "liquid-flow" : (s === "gas" ? "gas-flow" : "steam-flow"))?.value) || 25;
-  const normP1 = Number($(s === "liquid" ? "liquid-p1" : (s === "gas" ? "gas-p1" : "steam-p1"))?.value) || 8;
-  const normP2 = Number($(s === "liquid" ? "liquid-p2" : (s === "gas" ? "gas-p2" : "steam-p2"))?.value) || 5;
+  const normP1 = _toBarA(Number($(s === "liquid" ? "liquid-p1" : (s === "gas" ? "gas-p1" : "steam-p1"))?.value) || 8, presUnit);
+  const normP2 = _toBarA(Number($(s === "liquid" ? "liquid-p2" : (s === "gas" ? "gas-p2" : "steam-p2"))?.value) || 5, presUnit);
+  const normTemp = _toCelsius(Number($(s === "liquid" ? "liquid-temperature" : (s === "gas" ? "gas-temperature" : "steam-temperature"))?.value) || 25, tempUnit);
 
-  const minP1 = Number($("mc-min-p1")?.value) || normP1;
-  const minP2 = Number($("mc-min-p2")?.value) || normP2;
-  const maxP1 = Number($("mc-max-p1")?.value) || normP1;
-  const maxP2 = Number($("mc-max-p2")?.value) || normP2;
+  const minP1 = $("mc-min-p1")?.value ? _toBarA(Number($("mc-min-p1").value), presUnit) : normP1;
+  const minP2 = $("mc-min-p2")?.value ? _toBarA(Number($("mc-min-p2").value), presUnit) : normP2;
+  const maxP1 = $("mc-max-p1")?.value ? _toBarA(Number($("mc-max-p1").value), presUnit) : normP1;
+  const maxP2 = $("mc-max-p2")?.value ? _toBarA(Number($("mc-max-p2").value), presUnit) : normP2;
 
   const cases = [
-    { name: "Min", flow: minFlow, p1_bar_a: minP1, p2_bar_a: minP2, temperature_c: 25 },
-    { name: "Normal", flow: normFlow, p1_bar_a: normP1, p2_bar_a: normP2, temperature_c: 25 },
-    { name: "Maksimum", flow: maxFlow, p1_bar_a: maxP1, p2_bar_a: maxP2, temperature_c: 25 },
+    { name: "Min", flow: minFlow, p1_bar_a: minP1, p2_bar_a: minP2, temperature_c: normTemp },
+    { name: "Normal", flow: normFlow, p1_bar_a: normP1, p2_bar_a: normP2, temperature_c: normTemp },
+    { name: "Maksimum", flow: maxFlow, p1_bar_a: maxP1, p2_bar_a: maxP2, temperature_c: normTemp },
   ];
 
   try {
@@ -2859,11 +2899,11 @@ function renderMultiCaseResults(data) {
     <tbody>
       ${Object.values(rec.case_details).map((c) => `
         <tr>
-          <td><b>${c.name}</b></td>
+          <td><b>${escapeHtml(String(c.name ?? ""))}</b></td>
           <td>${display(c.flow, 1)}</td>
           <td>${display(c.required_cv, 2)}</td>
-          <td><b>%${display(c.opening_percent, 1)}</b></td>
-          <td>${c.status || "Uygun"}</td>
+          <td><b>%${display(c.opening_pct ?? c.opening_percent, 1)}</b></td>
+          <td>${escapeHtml(String(c.status || "Uygun"))}</td>
         </tr>
       `).join("")}
     </tbody>

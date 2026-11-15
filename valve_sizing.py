@@ -677,6 +677,10 @@ def size_liquid_valve(
             "valve_spec": build_valve_spec(
                 "liquid", data.inlet_pressure_bar_a, is_choked, regime,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
+                rated_cv=valve.cv_rated,
+                port_diameter_mm=valve.dn_mm,
+                delta_p_bar=delta_p_bar,
             ),
         }
     )
@@ -688,6 +692,7 @@ def size_liquid_valve(
             data.temperature_c,
             data.specific_heat_j_kgk,
             data.latent_heat_j_kg,
+            gas_constant_kj_kgk=8.314462618 / max(data.molecular_weight, 1.0),
             vapor_pressure_bar=pv,
         )
         rho_g = vapor_density_ideal_gas(
@@ -978,18 +983,18 @@ def size_gas_valve(
                 "onerilen %85 sinirinin uzerinde."
             )
     elif overflow:
-        warnings = ["Gereken Cv secilebilir vana serisinin ustunde; en buyuk boyut secildi. Vendor dogrulamasi gereklidir."]
+        warnings.append("Gereken Cv secilebilir vana serisinin ustunde; en buyuk boyut secildi. Vendor dogrulamasi gereklidir.")
     elif not opening_metrics["rangeability_ok"]:
-        warnings = [
+        warnings.append(
             f"Gereken Cv ({required_cv:.3f}), minimum kontrollu Cv'nin "
             f"({opening_metrics['rangeability_min_cv']:.3f}) altinda; vana rangeability disinda "
             "kontrol edemez. Daha kucuk trim veya vana secin."
-        ]
+        )
     elif opening_metrics["opening_percent"] > 85.0:
-        warnings = [
+        warnings.append(
             f"Tasarim acikligi %{opening_metrics['opening_percent']:.1f} onerilen sinirin "
             "(~%85) uzerinde; daha buyuk vana degerlendirilmelidir."
-        ]
+        )
 
     gas_density_kg_m3 = (data.inlet_pressure_bar_a * 1e5 * mw * 0.001) / (8.314 * t_k * z)
     flow_kg_s_gas = (flow_nm3h * mw * 0.001) / (22.414 * 3600.0)
@@ -1069,6 +1074,10 @@ def size_gas_valve(
             "valve_spec": build_valve_spec(
                 "gas", data.inlet_pressure_bar_a, is_choked,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
+                rated_cv=valve.cv_rated,
+                port_diameter_mm=valve.dn_mm,
+                delta_p_bar=delta_p_bar,
             ),
             "trim_guidance": recommend_trim(
                 "gas", "", is_choked, noise_db,
@@ -1217,10 +1226,12 @@ def size_steam_valve(
 
     required_kv = details["Kv"]
     required_cv = kv_to_cv(required_kv)
+    fp_val = data.fp if data.fp != 1.0 else (details.get("FP") or 1.0)
+    if data.fp != 1.0 and details.get("FP"):
+        required_cv = required_cv * (details["FP"] / data.fp)
     opening_metrics = _opening_metrics(
         required_cv, valve.cv_rated, design_margin_pct, flow_characteristic, rangeability,
     )
-    fp_val = details.get("FP") or 1.0
     xtp = details.get("xTP")
     expansion_factor = details.get("Y")
     rev = details.get("Rev")
@@ -1347,6 +1358,10 @@ def size_steam_valve(
             "valve_spec": build_valve_spec(
                 "steam", data.inlet_pressure_bar_a, is_choked,
                 vendor_pressure_class="", vendor_leakage_class="",
+                temperature_c=data.temperature_c,
+                rated_cv=valve.cv_rated,
+                port_diameter_mm=valve.dn_mm,
+                delta_p_bar=delta_p_bar,
             ),
             "trim_guidance": recommend_trim(
                 "steam", "", is_choked, noise_db,
