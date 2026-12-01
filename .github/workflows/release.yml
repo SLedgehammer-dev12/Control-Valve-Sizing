@@ -116,7 +116,7 @@ jobs:
   build-macos:
     name: macOS Apple Silicon (arm64)
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       CVS_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
