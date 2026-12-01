@@ -11,7 +11,7 @@ import sys
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -39,7 +39,7 @@ from fluid_properties import (
 )
 from joule_thomson import calc_joule_thomson_drop
 from multi_case import OperatingCase, size_multicase
-from project_io import build_project_payload, validate_project_payload
+from project_io import MAX_PROJECT_JSON_BYTES, build_project_payload, load_project_json, validate_project_payload
 from reporting import build_report
 from two_phase import (
     cavitation_index,
@@ -140,7 +140,20 @@ async def _security_headers(request: Request, call_next):
         if length.isdigit() and int(length) > 1_000_000:
             response = JSONResponse(status_code=413, content={"detail": "İstek gövdesi çok büyük."})
         else:
-            response = await call_next(request)
+            chunks: list[bytes] = []
+            total = 0
+            oversized = False
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > 1_000_000:
+                    oversized = True
+                    break
+                chunks.append(chunk)
+            if oversized:
+                response = JSONResponse(status_code=413, content={"detail": "İstek gövdesi çok büyük."})
+            else:
+                request._body = b"".join(chunks)
+                response = await call_next(request)
     else:
         response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -336,6 +349,14 @@ def _number_or_400(value: float, name: str) -> float:
     return number
 
 
+def _finite_positive(value: Any, default: float) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) and num > 0 else default
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, float(value)))
 
@@ -373,21 +394,7 @@ def _vendor(vendor_key: str):
         definition = get_vendor_definition(vendor_key)
     except (ValueError, OverflowError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    meta = {
-        "vendor": definition.vendor,
-        "family": definition.family,
-        "style": definition.style,
-        "service": definition.service,
-        "FL": definition.fl,
-        "xT": definition.xt,
-        "Fd": definition.fd,
-        "opening": definition.opening_desc,
-        "source": definition.source_note,
-        "source_url": definition.source_url,
-        "pressure_class": definition.pressure_class,
-        "leakage_class": definition.leakage_class,
-    }
-    return definition, meta
+    return definition, definition.to_meta()
 
 
 def _characteristic_or_400(value: str) -> str:
@@ -403,6 +410,51 @@ def _validate_pipes(pipe_in: float | None, pipe_out: float | None) -> None:
             raise HTTPException(status_code=400, detail=f"{name} pozitif olmalıdır.")
 
 
+def _pack_gas_summary(
+    mode: str,
+    summary: Any,
+    p1_bar: float,
+    temperature_c: float,
+    gas_model: str,
+    *,
+    gas_preset: str | None = None,
+    composition: list[dict[str, Any]] | None = None,
+    composition_basis: str | None = None,
+    extra_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "mode": mode,
+        "gas_preset": gas_preset,
+        "average_molecular_weight": summary.average_molecular_weight,
+        "z": summary.z or 1.0,
+        "density_kg_m3": summary.density_kg_m3,
+        "viscosity_pa_s": summary.viscosity_pa_s or 1e-5,
+        "cp_j_kgk": summary.cp_j_kgk,
+        "cv_j_kgk": summary.cv_j_kgk,
+        "specific_heat_ratio": summary.specific_heat_ratio or 1.30,
+        "mixture_string": summary.mixture_string,
+        "phase": summary.phase,
+        "phase_diagnostic": evaluate_gas_phase_state(
+            gas_preset,
+            p1_bar,
+            temperature_c,
+            composition=composition,
+            composition_basis=composition_basis or "molar",
+            gas_model=gas_model,
+        ),
+        "fallback_used": summary.fallback_used,
+        "model_used": summary.model_used,
+        "property_warning": (
+            "CoolProp HEOS kullanılamadı; ideal gaz varsayımları kullanıldı."
+            if summary.fallback_used
+            else None
+        ),
+    }
+    if extra_fields:
+        payload.update(extra_fields)
+    return payload
+
+
 def _gas_summary_from_preset(gas_preset: str, p1_bar: float, temperature_c: float, gas_model: str = "auto") -> dict[str, Any]:
     _validate_gas_process(p1_bar, temperature_c)
     preset = GAS_PRESETS.get(gas_preset)
@@ -415,29 +467,7 @@ def _gas_summary_from_preset(gas_preset: str, p1_bar: float, temperature_c: floa
     except Exception:
         logger.exception("Gas properties calculation failed")
         raise HTTPException(status_code=400, detail="Gaz özellikleri hesaplanamadı.") from None
-    return {
-        "mode": "preset",
-        "gas_preset": gas_preset,
-        "average_molecular_weight": summary.average_molecular_weight,
-        "z": summary.z or 1.0,
-        "density_kg_m3": summary.density_kg_m3,
-        "viscosity_pa_s": summary.viscosity_pa_s or 1e-5,
-        "cp_j_kgk": summary.cp_j_kgk,
-        "cv_j_kgk": summary.cv_j_kgk,
-        "specific_heat_ratio": summary.specific_heat_ratio or 1.30,
-        "mixture_string": summary.mixture_string,
-        "phase": summary.phase,
-        "phase_diagnostic": evaluate_gas_phase_state(
-            gas_preset, p1_bar, temperature_c, gas_model=gas_model
-        ),
-        "fallback_used": summary.fallback_used,
-        "model_used": summary.model_used,
-        "property_warning": (
-            "CoolProp HEOS kullanılamadı; ideal gaz varsayımları kullanıldı."
-            if summary.fallback_used
-            else None
-        ),
-    }
+    return _pack_gas_summary("preset", summary, p1_bar, temperature_c, gas_model, gas_preset=gas_preset)
 
 
 def _gas_manual_or_400(
@@ -512,36 +542,28 @@ def _gas_summary(
         try:
             normalized_rows, input_total = prepare_composition_rows(composition)
             summary = evaluate_gas_mixture(normalized_rows, basis, p1_bar, temperature_c, gas_model)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {
-            "mode": "composition",
-            "gas_preset": None,
-            "composition_basis": basis,
-            "input_total_percent": input_total,
-            "normalized": abs(input_total - 100.0) > 1e-6,
-            "components": normalized_rows,
-            "mole_fractions": summary.mole_fractions,
-            "mass_fractions": summary.mass_fractions,
-            "average_molecular_weight": summary.average_molecular_weight,
-            "z": summary.z or 1.0,
-            "density_kg_m3": summary.density_kg_m3,
-            "viscosity_pa_s": summary.viscosity_pa_s or 1e-5,
-            "cp_j_kgk": summary.cp_j_kgk,
-            "cv_j_kgk": summary.cv_j_kgk,
-            "specific_heat_ratio": summary.specific_heat_ratio or 1.30,
-            "mixture_string": summary.mixture_string,
-            "phase": summary.phase,
-            "phase_diagnostic": evaluate_gas_phase_state(
-                None, p1_bar, temperature_c, composition=normalized_rows, composition_basis=basis, gas_model=gas_model
-            ),
-            "fallback_used": summary.fallback_used,
-            "model_used": summary.model_used,
-            "property_warning": (
-                "CoolProp HEOS kullanılamadı; ideal gaz varsayımları kullanıldı."
-                if summary.fallback_used else None
-            ),
-        }
+        except Exception:
+            logger.exception("Gas mixture evaluation failed")
+            raise HTTPException(status_code=500, detail="Gaz karışımı hesaplama hatası.") from None
+        return _pack_gas_summary(
+            "composition",
+            summary,
+            p1_bar,
+            temperature_c,
+            gas_model,
+            composition=normalized_rows,
+            composition_basis=basis,
+            extra_fields={
+                "composition_basis": basis,
+                "input_total_percent": input_total,
+                "normalized": abs(input_total - 100.0) > 1e-6,
+                "components": normalized_rows,
+                "mole_fractions": summary.mole_fractions,
+                "mass_fractions": summary.mass_fractions,
+            },
+        )
     if manual is not None:
         manual["model_used"] = "manual"
         return manual
@@ -970,13 +992,17 @@ def catalog_matches(
     characteristic: str = "equal_percentage",
     region: str | None = None,
 ) -> list[dict[str, Any]]:
+    req_cv = _require_positive(required_cv, "Gerekli Cv")
+    margin = _number_or_400(design_margin, "Tasarım marjı")
+    if margin < 0 or margin > 200:
+        raise HTTPException(status_code=400, detail="Tasarım marjı %0 ile %200 arasında olmalıdır.")
     matches = find_catalog_matches(
-        required_cv=required_cv,
-        design_margin_pct=design_margin,
+        required_cv=req_cv,
+        design_margin_pct=margin,
         flow_characteristic=characteristic,
         region_filter=region,
     )
-    return [
+    return _json_safe([
         {
             "vendor_key": m.vendor_key,
             "vendor_name": m.vendor_name,
@@ -996,7 +1022,7 @@ def catalog_matches(
             "xt": m.xt,
         }
         for m in matches
-    ]
+    ])
 
 
 @app.get("/api/meta")
@@ -1122,6 +1148,8 @@ def size_liquid(request: LiquidRequest) -> dict[str, Any]:
     temperature_unit = _unit_or_400("temperature", request.temperature_unit)
     characteristic = _characteristic_or_400(request.flow_characteristic)
     _validate_pipes(request.pipe_inlet_diameter_mm, request.pipe_outlet_diameter_mm)
+    if request.target_dn_mm is not None:
+        _require_positive(request.target_dn_mm, "Hedef DN")
     definition, vendor_meta = _vendor(request.vendor)
     density = _require_positive(request.density_kg_m3, "Yoğunluk")
     viscosity = _require_positive(request.viscosity_pa_s, "Viskozite")
@@ -1182,7 +1210,7 @@ def size_liquid(request: LiquidRequest) -> dict[str, Any]:
         "vendor_fl": definition.fl,
         "vendor_fd": definition.fd,
     }
-    two_phase_analysis = None
+    two_phase_analysis: dict[str, Any] | None = None
     if request.advanced_two_phase:
         two_phase_analysis = _evaluate_two_phase_liquid(
             p1_bar=p1_bar,
@@ -1212,6 +1240,8 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
     temperature_unit = _unit_or_400("temperature", request.temperature_unit)
     characteristic = _characteristic_or_400(request.flow_characteristic)
     _validate_pipes(request.pipe_inlet_diameter_mm, request.pipe_outlet_diameter_mm)
+    if request.target_dn_mm is not None:
+        _require_positive(request.target_dn_mm, "Hedef DN")
     definition, vendor_meta = _vendor(request.vendor)
     p1_bar = _absolute_pressure_or_400(request.p1_value, pressure_unit, "Giriş basıncı")
     p2_bar = _absolute_pressure_or_400(request.p2_value, pressure_unit, "Çıkış basıncı")
@@ -1234,11 +1264,12 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
     margin = _clamp(_number_or_400(request.design_margin_pct, "Tasarım marjı"), 0.0, 100.0)
     authority = _clamp(_number_or_400(request.authority_pr, "Otorite"), 0.01, 1.0)
 
+    two_phase_analysis: dict[str, Any] | None = None
     if request.advanced_two_phase and phase in ("liquid", "supercritical_liquid", "two_phase"):
-        mw = float(fluid.get("average_molecular_weight") or 16.04)
-        density_kg_m3 = float(fluid.get("density_kg_m3") or 420.0)
-        if request.flow_unit in {"kgh", "lbh"}:
-            mass_kg_h = steam_flow_to_kgh(request.flow_value, request.flow_unit)
+        mw = _finite_positive(fluid.get("average_molecular_weight"), 16.04)
+        density_kg_m3 = _finite_positive(fluid.get("density_kg_m3"), 420.0)
+        if request.flow_unit == "kgh":
+            mass_kg_h = steam_flow_to_kgh(_require_positive(request.flow_value, "Debi"), request.flow_unit)
             flow_m3h = mass_kg_h / max(density_kg_m3, 1.0)
             flow_nm3h = (mass_kg_h / mw) * 22.414
         else:
@@ -1247,7 +1278,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
                 flow_unit,
                 pressure_bar_a=p1_bar,
                 temperature_c=temperature_c,
-                z=float(fluid.get("z") or 1.0),
+                z=_finite_positive(fluid.get("z"), 1.0),
                 density_kg_m3=density_kg_m3,
             )
             mass_kg_h = (flow_nm3h / 22.414) * mw
@@ -1261,7 +1292,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             density_kg_m3=density_kg_m3,
             vapor_pressure_bar_a=max(0.01, pv_bar),
             critical_pressure_bar_a=46.0,
-            viscosity_pa_s=float(fluid.get("viscosity_pa_s") or 1.5e-4),
+            viscosity_pa_s=_finite_positive(fluid.get("viscosity_pa_s"), 1.5e-4),
             fl=definition.fl or 0.9,
             fd=definition.fd or 1.0,
             pipe_inlet_diameter_mm=request.pipe_inlet_diameter_mm,
@@ -1333,7 +1364,6 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
         target_dn_mm=request.target_dn_mm,
     )
     fluid.update({"service": "gas", "flow_nm3h": flow_nm3h, "p1_bar_a": p1_bar, "p2_bar_a": p2_bar})
-    two_phase_analysis = None
     if request.advanced_two_phase:
         two_phase_analysis = _evaluate_two_phase_gas(
             p1_bar=p1_bar,
@@ -1358,6 +1388,8 @@ def size_steam(request: SteamRequest) -> dict[str, Any]:
     temperature_unit = _unit_or_400("temperature", request.temperature_unit)
     characteristic = _characteristic_or_400(request.flow_characteristic)
     _validate_pipes(request.pipe_inlet_diameter_mm, request.pipe_outlet_diameter_mm)
+    if request.target_dn_mm is not None:
+        _require_positive(request.target_dn_mm, "Hedef DN")
     definition, vendor_meta = _vendor(request.vendor)
     p1_bar = _absolute_pressure_or_400(request.p1_value, pressure_unit, "Giriş basıncı")
     p2_bar = _absolute_pressure_or_400(request.p2_value, pressure_unit, "Çıkış basıncı")
@@ -1420,7 +1452,7 @@ def size_steam(request: SteamRequest) -> dict[str, Any]:
         "property_warning": property_warning,
         "vendor_xt": definition.xt,
     }
-    two_phase_analysis = None
+    two_phase_analysis: dict[str, Any] | None = None
     if request.advanced_two_phase:
         two_phase_analysis = _evaluate_two_phase_steam(
             p1_bar=p1_bar,
@@ -1435,7 +1467,18 @@ def size_steam(request: SteamRequest) -> dict[str, Any]:
     )
 
 
+def _handle_endpoint_error(exc: Exception, context: str) -> NoReturn:
+    if isinstance(exc, HTTPException):
+        raise exc
+    if isinstance(exc, (ValueError, OverflowError)):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    logger.exception("%s failed", context)
+    raise HTTPException(status_code=500, detail="İşlem sırasında beklenmeyen bir hata oluştu.") from None
+
+
 class ProjectExportRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     service: str
     data: dict[str, Any]
 
@@ -1448,19 +1491,24 @@ def export_project(req: ProjectExportRequest) -> JSONResponse:
         validate_project_payload(payload)
         return JSONResponse(content=payload)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "Project export")
 
 
 @app.post("/api/project/import")
-def import_project(payload: dict[str, Any]) -> JSONResponse:
+async def import_project(request: Request) -> JSONResponse:
+    raw = await request.body()
+    if len(raw) > MAX_PROJECT_JSON_BYTES:
+        raise HTTPException(status_code=413, detail="Proje dosyası boyutu izin verilen sınırı (512 KB) aşıyor.")
     try:
-        validate_project_payload(payload)
+        payload = load_project_json(raw.decode("utf-8"))
         return JSONResponse(content=payload)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "Project import")
 
 
 class ISA20ReportRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     tag_number: str = "CV-101"
     service_description: str = "Proses Kontrol Vanası"
     line_number: str = '3"-P-101-CS'
@@ -1496,10 +1544,12 @@ def generate_isa20(req: ISA20ReportRequest) -> dict[str, Any]:
             "datasheet": _json_safe(asdict(sheet)),
         }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "ISA-20 report generation")
 
 
 class MarkdownReportRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     service: str
     fluid_summary: dict[str, Any] | None = None
     sizing_result: dict[str, Any]
@@ -1512,10 +1562,12 @@ def generate_markdown_report(req: MarkdownReportRequest) -> dict[str, str]:
         report_md = build_report(req.service, req.fluid_summary, sizing_obj)
         return {"report_markdown": report_md}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "Markdown report generation")
 
 
 class MultiCaseInputItem(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     name: str
     flow: float = Field(..., gt=0, allow_inf_nan=False)
     p1_bar_a: float = Field(..., gt=0, allow_inf_nan=False)
@@ -1525,6 +1577,8 @@ class MultiCaseInputItem(BaseModel):
 
 
 class MultiCaseRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     service: str = "liquid"
     cases: list[MultiCaseInputItem] = Field(..., min_length=1, max_length=25)
     base_fluid_data: dict[str, Any]
@@ -1538,6 +1592,8 @@ class MultiCaseRequest(BaseModel):
 def size_multicase_endpoint(req: MultiCaseRequest) -> dict[str, Any]:
     try:
         service = req.service.lower()
+        characteristic = _characteristic_or_400(req.flow_characteristic)
+        _validate_pipes(req.pipe_inlet_diameter_mm, req.pipe_outlet_diameter_mm)
         definition, _ = _vendor(req.vendor)
         cases = [
             OperatingCase(
@@ -1554,14 +1610,14 @@ def size_multicase_endpoint(req: MultiCaseRequest) -> dict[str, Any]:
             service=service,
             cases=cases,
             base_fluid_data=req.base_fluid_data,
-            valve_series=definition.sizes,
-            flow_characteristic=req.flow_characteristic,
+            valve_series=list(definition.sizes),
+            flow_characteristic=characteristic,
             pipe_inlet_mm=req.pipe_inlet_diameter_mm,
             pipe_outlet_mm=req.pipe_outlet_diameter_mm,
         )
         return _json_safe(asdict(analysis))
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "Multi-case sizing")
 
 
 class Flow2DRequest(BaseModel):
@@ -1608,7 +1664,7 @@ def get_flow_simulation_2d(req: Flow2DRequest) -> dict[str, Any]:
         )
         return _json_safe(asdict(sim))
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _handle_endpoint_error(exc, "2D flow simulation")
 
 
 @app.get("/", include_in_schema=False)

@@ -1010,7 +1010,7 @@ def run_scenario_50(sc: ScenarioDefinition) -> Scenario50Result:
     cav_severity: str | None = None
     if srv == "liquid":
         sigma = (sc.p1_bar_a - sc.pv) / dp if dp > 0 else 10.0
-        cav_eval = evaluate_cavitation_severity(sigma, dp, sc.p1_bar_a, sc.pv)
+        cav_eval = evaluate_cavitation_severity(sigma, dp, sc.p1_bar_a, sc.pv, fl=sc.fl)
         cav_severity = cav_eval.severity_level
         check_cav = len(cav_severity) > 0
     else:
@@ -1019,19 +1019,25 @@ def run_scenario_50(sc: ScenarioDefinition) -> Scenario50Result:
         checks_passed += 1
 
     noise_raw = res.get("noise_db")
-    noise_val = float(noise_raw if noise_raw is not None else (res.get("noise_dba") or 75.0))
+    noise_val = float(noise_raw if noise_raw is not None else (res.get("noise_dba") or 0.0))
     noise_eval = evaluate_noise_attenuation(noise_val, srv, dp)
-    check_noise = len(noise_eval.recommended_treatment) > 0
+    is_flashing_flow = res.get("flow_regime") == "flashing"
+    has_noise = noise_raw is not None or res.get("noise_dba") is not None or is_flashing_flow
+    check_noise = has_noise and len(noise_eval.recommended_treatment) > 0
     if check_noise:
         checks_passed += 1
 
     vel_m_s = float(res.get("velocity", {}).get("pipe_out_m_s", 4.0))
-    fluid_density = sc.rho if srv == "liquid" else 10.0
+    fluid_density = float(res.get("density") or sc.rho or 10.0)
     ev_check = check_erosional_velocity(vel_m_s, fluid_density)
     relief_data = {
         "specific_gravity": fluid_density / 1000.0,
         "molecular_weight": sc.mw,
         "density_kg_m3": fluid_density,
+        "temperature_c": sc.temperature_c,
+        "fl": sc.fl,
+        "xt": sc.xt,
+        "vapor_pressure_bar_a": sc.pv,
     }
     relief_eval = calc_wide_open_relief_capacity(srv, res.rated_cv, sc.p1_bar_a, 0.0, relief_data)
     check_safety = ev_check.erosional_limit_m_s > 0.0 and relief_eval.wide_open_flow_rate > 0.0
@@ -1078,14 +1084,17 @@ def run_scenario_50(sc: ScenarioDefinition) -> Scenario50Result:
     jt_delta_t: float | None = None
     hydrate_risk: bool | None = None
     if srv == "gas":
+        checks_total += 1
         fluid_jt = "Methane" if ("natural" in sc.fluid.lower() or "methane" in sc.fluid.lower()) else sc.fluid
         try:
             jt_res = calc_joule_thomson_drop(fluid_jt, sc.p1_bar_a, sc.p2_bar_a, sc.temperature_c)
             jt_delta_t = jt_res.delta_t_c
             hydrate_risk = jt_res.hydrate_risk
-        except Exception:
+            checks_passed += 1
+        except Exception as exc:
             jt_delta_t = None
             hydrate_risk = None
+            warnings_list.append(f"J-T analizi başarısız: {exc}")
 
     passed = checks_passed == checks_total
     detail_msg = (

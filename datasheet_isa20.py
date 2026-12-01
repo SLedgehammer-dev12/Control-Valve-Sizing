@@ -316,11 +316,31 @@ def generate_isa20_markdown(sheet: ISA20Datasheet) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _excel_safe(value: str) -> str:
+    text = str(value)
+    if text and text[0] in ("=", "+", "@", "\t", "\r"):
+        return f"'{text}"
+    if text.startswith("-") and len(text) > 1:
+        try:
+            float(text)
+        except ValueError:
+            return f"'{text}"
+    return text
+
+
+def _html_cell_escape(value: str) -> str:
+    return html.escape(_excel_safe(value))
+
+
 def generate_isa20_html(sheet: ISA20Datasheet) -> str:
     """Generate a cleanly styled HTML / Excel-compatible table for ISA-20 datasheet."""
-    cases_th = "".join(f"<th style='border:1px solid #999;padding:6px;background:#f2f5f8;'>{html.escape(c.case_name)}</th>" for c in sheet.cases)
+    cases_th = "".join(
+        f"<th style='border:1px solid #999;padding:6px;background:#f2f5f8;'>{_html_cell_escape(c.case_name)}</th>"
+        for c in sheet.cases
+    )
     flow_td = "".join(
-        f"<td style='border:1px solid #999;padding:6px;text-align:center;'>{c.flow:.1f} {html.escape(c.flow_unit)}</td>" for c in sheet.cases
+        f"<td style='border:1px solid #999;padding:6px;text-align:center;'>{c.flow:.1f} {_html_cell_escape(c.flow_unit)}</td>"
+        for c in sheet.cases
     )
     p1_td = "".join(f"<td style='border:1px solid #999;padding:6px;text-align:center;'>{c.p1_bar_a:.2f}</td>" for c in sheet.cases)
     p2_td = "".join(f"<td style='border:1px solid #999;padding:6px;text-align:center;'>{c.p2_bar_a:.2f}</td>" for c in sheet.cases)
@@ -329,33 +349,33 @@ def generate_isa20_html(sheet: ISA20Datasheet) -> str:
     cv_td = "".join(f"<td style='border:1px solid #999;padding:6px;text-align:center;'><b>{c.calculated_cv:.2f}</b></td>" for c in sheet.cases)
     open_td = "".join(f"<td style='border:1px solid #999;padding:6px;text-align:center;'><b>%{c.opening_percent:.1f}</b></td>" for c in sheet.cases)
 
-    notes_html = "".join(f"<li>{html.escape(n)}</li>" for n in sheet.engineering_notes)
+    notes_html = "".join(f"<li>{_html_cell_escape(n)}</li>" for n in sheet.engineering_notes)
 
-    tag_number = html.escape(sheet.tag_number)
-    date_iso = html.escape(sheet.date_iso)
-    service_description = html.escape(sheet.service_description)
-    fluid_name = html.escape(sheet.fluid_name)
-    service_type = html.escape(sheet.service_type)
-    line_number = html.escape(sheet.line_number)
-    pid_number = html.escape(sheet.pid_number)
-    valve_inch = html.escape(sheet.valve_inch)
-    valve_style = html.escape(sheet.valve_style)
-    pressure_class = html.escape(sheet.pressure_class)
-    end_connections = html.escape(sheet.end_connections)
-    body_material = html.escape(sheet.body_material)
-    bonnet_type = html.escape(sheet.bonnet_type)
-    packing_type = html.escape(sheet.packing_type)
-    emission_standard = html.escape(sheet.emission_standard)
-    trim_type = html.escape(sheet.trim_type)
-    trim_characteristic = html.escape(sheet.trim_characteristic)
-    leakage_class = html.escape(sheet.leakage_class)
-    plug_material = html.escape(sheet.plug_material)
-    seat_material = html.escape(sheet.seat_material)
-    stem_material = html.escape(sheet.stem_material)
-    actuator_type = html.escape(sheet.actuator_type)
-    actuator_model = html.escape(sheet.actuator_model)
-    fail_action = html.escape(sheet.fail_action)
-    positioner = html.escape(sheet.positioner)
+    tag_number = _html_cell_escape(sheet.tag_number)
+    date_iso = _html_cell_escape(sheet.date_iso)
+    service_description = _html_cell_escape(sheet.service_description)
+    fluid_name = _html_cell_escape(sheet.fluid_name)
+    service_type = _html_cell_escape(sheet.service_type)
+    line_number = _html_cell_escape(sheet.line_number)
+    pid_number = _html_cell_escape(sheet.pid_number)
+    valve_inch = _html_cell_escape(sheet.valve_inch)
+    valve_style = _html_cell_escape(sheet.valve_style)
+    pressure_class = _html_cell_escape(sheet.pressure_class)
+    end_connections = _html_cell_escape(sheet.end_connections)
+    body_material = _html_cell_escape(sheet.body_material)
+    bonnet_type = _html_cell_escape(sheet.bonnet_type)
+    packing_type = _html_cell_escape(sheet.packing_type)
+    emission_standard = _html_cell_escape(sheet.emission_standard)
+    trim_type = _html_cell_escape(sheet.trim_type)
+    trim_characteristic = _html_cell_escape(sheet.trim_characteristic)
+    leakage_class = _html_cell_escape(sheet.leakage_class)
+    plug_material = _html_cell_escape(sheet.plug_material)
+    seat_material = _html_cell_escape(sheet.seat_material)
+    stem_material = _html_cell_escape(sheet.stem_material)
+    actuator_type = _html_cell_escape(sheet.actuator_type)
+    actuator_model = _html_cell_escape(sheet.actuator_model)
+    fail_action = _html_cell_escape(sheet.fail_action)
+    positioner = _html_cell_escape(sheet.positioner)
 
     return f"""<!DOCTYPE html>
 <html>

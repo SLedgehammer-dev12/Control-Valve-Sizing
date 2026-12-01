@@ -12,7 +12,6 @@ from verify_50_scenarios import (
     SCENARIO_DEFINITIONS,
     Scenario50Result,
     run_all_50_scenarios,
-    run_scenario_50,
 )
 
 
@@ -37,11 +36,11 @@ def test_sector_distribution():
         assert count >= 10, f"Sektör {sec} için en az 10 senaryo olmalıdır, bulunan: {count}"
 
 
-@pytest.mark.parametrize("sc", SCENARIO_DEFINITIONS, ids=lambda sc: sc.id)
-def test_individual_scenario_execution(sc):
+@pytest.mark.parametrize("sc_id", [sc.id for sc in SCENARIO_DEFINITIONS])
+def test_individual_scenario_execution(sc_id: str, scenario_results: list[Scenario50Result]):
     """Verify that each individual scenario passes all engineering criteria."""
-    result = run_scenario_50(sc)
-    assert result.passed, f"Senaryo {sc.id} ({sc.name}) başarısız: {result.warnings} - {result.detail}"
+    result = next(r for r in scenario_results if r.id == sc_id)
+    assert result.passed, f"Senaryo {result.id} ({result.name}) başarısız: {result.warnings} - {result.detail}"
     assert result.checks_passed == result.checks_total
     assert result.required_cv > 0.0
     assert result.rated_cv >= result.required_cv
@@ -75,10 +74,12 @@ def test_toxic_fugitive_emissions_coverage(scenario_results: list[Scenario50Resu
 
 
 def test_severe_cavitation_coverage(scenario_results: list[Scenario50Result]):
-    """Verify severe cavitation scenarios trigger multi-stage trim."""
+    """Verify severe cavitation and flashing scenarios trigger appropriate severe-service trim."""
     cav_scenarios = [r for r in scenario_results if r.cavitation_severity and "Şiddetli" in r.cavitation_severity]
-    assert len(cav_scenarios) >= 2
-    for r in cav_scenarios:
+    flash_scenarios = [r for r in scenario_results if r.cavitation_severity and "Buharlaşma" in r.cavitation_severity]
+    assert len(cav_scenarios) >= 1
+    assert len(flash_scenarios) >= 1
+    for r in cav_scenarios + flash_scenarios:
         assert r.is_choked
 
 
@@ -89,3 +90,12 @@ def test_high_noise_and_aiv_coverage(scenario_results: list[Scenario50Result]):
     for r in high_noise:
         assert len(r.acoustic_treatment) > 0
         assert "Whisper" in r.acoustic_treatment or "İyileştirme" in r.acoustic_treatment or "Labirent" in r.acoustic_treatment
+
+
+def test_print_50_scenarios_report_output(scenario_results: list[Scenario50Result], capsys):
+    from verify_50_scenarios import print_50_scenarios_report
+
+    print_50_scenarios_report(scenario_results)
+    out = capsys.readouterr().out
+    assert "52 ENDÜSTRİYEL SENARYO DOĞRULAMA" in out
+    assert "Başarı Oranı              : %100.0" in out

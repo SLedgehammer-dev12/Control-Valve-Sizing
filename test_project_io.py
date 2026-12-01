@@ -95,3 +95,24 @@ def test_project_io_rejects_future_schema():
     }
     with pytest.raises(ValueError, match="daha yeni bir schema"):
         migrate_project_payload(payload)
+
+
+def test_project_io_rejects_corrupt_json_and_negative_pipe():
+    import json
+
+    with pytest.raises(json.JSONDecodeError):
+        load_project_json("{bad json")
+
+    bad_pipe = {
+        "project_type": "control_valve_sizing",
+        "schema_version": 1,
+        "service": "liquid",
+        "data": {
+            "liquid_flow_m3h": 50.0,
+            "liquid_p1": 10.0,
+            "liquid_p2": 6.0,
+            "liquid_pipe_in_mm": -10.0,
+        },
+    }
+    with pytest.raises(ValueError, match="pozitif olmalidir"):
+        validate_project_payload(bad_pipe)

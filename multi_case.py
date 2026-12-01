@@ -260,14 +260,14 @@ def design_split_range_valves(
     small_valves = [v for v in series if v.cv_rated >= cv_min_req * 1.3]
     small_valve = small_valves[0] if small_valves else series[0]
 
-    open_min = max(_calc_open_pct(cv_min_req, small_valve.cv_rated), 12.0)
+    open_min = _calc_open_pct(cv_min_req, small_valve.cv_rated)
 
     large_needed = max(cv_max_req - small_valve.cv_rated, cv_max_req * 0.70)
     large_valves = [v for v in series if v.cv_rated >= large_needed * 1.15 and v.dn_mm >= small_valve.dn_mm]
     large_valve = large_valves[0] if large_valves else series[-1]
 
     total_cv = small_valve.cv_rated + large_valve.cv_rated
-    open_max = max(_calc_open_pct(cv_max_req, total_cv), 50.0)
+    open_max = _calc_open_pct(max(cv_max_req - small_valve.cv_rated, 0.0), large_valve.cv_rated)
 
     r_combined = rangeability * (1.0 + large_valve.cv_rated / max(small_valve.cv_rated, 0.01))
 
@@ -360,16 +360,16 @@ def size_multicase(
                 warnings=c_warnings,
             )
 
-        min_case = case_details.get("Min") or min(case_details.values(), key=lambda d: d.flow)
-        norm_case = case_details.get("Normal") or sorted(case_details.values(), key=lambda d: d.flow)[len(case_details) // 2]
-        max_case = case_details.get("Max") or max(case_details.values(), key=lambda d: d.flow)
+        all_details = list(case_details.values())
+        norm_case = case_details.get("Normal") or sorted(all_details, key=lambda d: d.flow)[len(all_details) // 2]
 
-        h_min = min_case.opening_pct
+        h_min = min(d.opening_pct for d in all_details)
         h_norm = norm_case.opening_pct
-        h_max = max_case.opening_pct
+        h_max = max(d.opening_pct for d in all_details)
+        no_overflow = all(d.required_cv <= valve.cv_rated for d in all_details)
 
-        is_perfect = (h_min >= 10.0) and (40.0 <= h_norm <= 78.0) and (h_max <= 85.0)
-        is_acceptable = (h_min >= 5.0) and (h_max <= 92.0)
+        is_perfect = (h_min >= 10.0) and (40.0 <= h_norm <= 78.0) and (h_max <= 85.0) and no_overflow
+        is_acceptable = (h_min >= 5.0) and (h_max <= 92.0) and no_overflow
 
         if is_perfect:
             status_label = "Mukemmel"

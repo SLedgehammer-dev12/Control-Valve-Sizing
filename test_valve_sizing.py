@@ -471,7 +471,8 @@ def test_liquid_cavitation_risk_regime():
             viscosity_pa_s=0.00089, fl=0.9, fd=1.0,
         )
     )
-    assert result["flow_regime"] in {"choked-cavitating", "cavitating-risk", "subcritical"}
+    assert result["flow_regime"] == "choked-cavitating"
+    assert result["is_choked"] is True
 
 
 # --- Gas overflow test ---
@@ -730,15 +731,11 @@ def test_opening_fields_accessible_via_attributes():
 
 def test_opening_warning_when_above_85_percent():
     vendor = get_vendor_definition("fisher_globe_eqpct")
-    flow = 20.0
-    while True:
-        result = size_liquid_valve(
-            LiquidSizingInput(flow, 8, 5, 998, 0.023, 220.64, 0.00089, fl=vendor.fl or 0.85, fd=vendor.fd or 1.0),
-            valve_series=list(vendor.sizes),
-        )
-        if result["opening_percent"] > 85.0:
-            break
-        flow *= 10.0
+    result = size_liquid_valve(
+        LiquidSizingInput(1500.0, 8, 5, 998, 0.023, 220.64, 0.00089, fl=vendor.fl or 0.85, fd=vendor.fd or 1.0),
+        valve_series=list(vendor.sizes),
+    )
+    assert result["opening_percent"] > 85.0
     assert "%85" in result["warning"] or "85" in result["warning"]
 
 
@@ -1271,14 +1268,11 @@ def test_size_liquid_valve_with_noise_control_alt_provided():
         valve_series=list(vendor.sizes),
     )
 
-    if float(result["noise_db"]) > 85.0:
-        assert "alt" in res
-        assert res["alt"]["rated_cv"] > float(result["rated_cv"])
-        assert float(res["alt"]["noise_db"]) <= float(result["noise_db"])
-        assert "reason" in res["alt"]
-    else:
-        # If noise is already below limit, alt should not be present
-        assert "alt" not in res
+    assert float(result["noise_db"]) > 85.0
+    assert "alt" in res
+    assert res["alt"]["rated_cv"] > float(result["rated_cv"])
+    assert float(res["alt"]["noise_db"]) <= float(result["noise_db"])
+    assert "reason" in res["alt"]
 
 
 def test_estimate_opening_characteristics():
@@ -1338,4 +1332,68 @@ def test_liquid_sizing_fr_and_reducer_dp_max():
     assert res["fr"] > 0
     assert "FR" in res["intermediate_values"]
     assert res["dp_choked_bar"] > 0
+
+
+@pytest.mark.parametrize("bad_p2", [0.0, -1.0, float("nan"), float("inf")])
+def test_sizing_rejects_invalid_outlet_pressure_and_nonfinite(bad_p2):
+    with pytest.raises(ValueError):
+        size_liquid_valve(
+            LiquidSizingInput(25.0, 8.0, bad_p2, 998.0, 0.023, 220.64, 0.00089, fl=0.9)
+        )
+    with pytest.raises(ValueError):
+        size_gas_valve(
+            GasSizingInput(500.0, 8.0, bad_p2, 20.0, 16.04, 1.3, 1.1e-5, 0.98)
+        )
+    with pytest.raises(ValueError):
+        size_steam_valve(
+            SteamSizingInput(1000.0, 8.0, bad_p2, 220.0)
+        )
+
+
+def test_steam_fp_override_consistent_and_subcooled_warns():
+    from valve_sizing import SteamSizingInput, size_steam_valve
+
+    res_fp = size_steam_valve(
+        SteamSizingInput(
+            flow_kg_h=5000.0,
+            inlet_pressure_bar_a=12.0,
+            outlet_pressure_bar_a=8.0,
+            temperature_c=220.0,
+            fp=0.80,
+        )
+    )
+    assert res_fp.required_kv == pytest.approx(res_fp.required_cv * 0.865, rel=1e-6)
+    assert res_fp.rated_cv >= res_fp.required_cv
+
+    res_subcooled = size_steam_valve(
+        SteamSizingInput(
+            flow_kg_h=1000.0,
+            inlet_pressure_bar_a=12.0,
+            outlet_pressure_bar_a=8.0,
+            temperature_c=150.0,
+        )
+    )
+    assert "doyma sicakliginin" in res_subcooled.warning
+
+
+def test_actuator_and_thermo_and_trim_regression_fixes():
+    from actuator_sizing import ACTUATOR_CATALOG, select_actuator
+    from fluid_properties import get_pure_fluid_state
+    from trim_guidance import evaluate_cavitation_severity
+
+    act_res = select_actuator(1190.0, 19.0)
+    assert act_res["selected"] is True
+    act = ACTUATOR_CATALOG[act_res["model"]]
+    expected_thrust = min(act.thrust_open_n, act.thrust_close_n)
+    assert act_res["thrust_n"] == expected_thrust
+    assert act_res["thrust_margin_pct"] == pytest.approx((expected_thrust / 1190.0 - 1.0) * 100.0)
+    assert select_actuator(0.0, 19.0)["thrust_margin_pct"] == 0.0
+    assert select_actuator(5000.0, 76.0)["selected"] is True
+
+    eth = get_pure_fluid_state("ethanol", 5.0, 25.0)
+    assert 500.0 < eth["cp_j_kgk"] < 10000.0
+
+    flashing = evaluate_cavitation_severity(sigma=0.35, delta_p_bar=10.0, p1_bar_a=12.0, pv_bar_a=8.5)
+    assert "Flashing" in flashing.severity_level
+    assert flashing.stages_recommended == 1
 

@@ -248,6 +248,42 @@ def build_multicase_report(analysis: Any) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _build_isa20_sheet(
+    result: Any,
+    tag: str = "CV-101",
+    service_desc: str = "Control Valve",
+    line_no: str = "",
+    pid_no: str = "",
+    fluid_name: str = "",
+    body_material: str = "WCB",
+    multicase_cases: list[dict[str, Any]] | None = None,
+    bonnet_type: str = "Standard",
+):
+    from datasheet_isa20 import build_isa20_datasheet
+    from packing_emissions import recommend_packing_system
+
+    srv = result.get("service", "liquid")
+    extra = result.get("extra") or result
+    temp_c = float(extra.get("temperature_c", 25.0))
+    p1 = float(extra.get("p1", 5.0))
+    fluid = fluid_name or ("Water" if srv == "liquid" else ("NaturalGas" if srv == "gas" else "Steam"))
+    packing = recommend_packing_system(srv, fluid, temp_c, p1)
+
+    return build_isa20_datasheet(
+        tag_number=tag,
+        service_description=service_desc,
+        line_number=line_no,
+        pid_number=pid_no,
+        service_type=srv,
+        fluid_name=fluid,
+        sizing_result=result,
+        body_material=body_material,
+        packing_guidance=packing,
+        multicase_cases=multicase_cases,
+        bonnet_type=bonnet_type,
+    )
+
+
 def build_isa20_report(
     result: Any,
     tag: str = "CV-101",
@@ -260,27 +296,12 @@ def build_isa20_report(
     bonnet_type: str = "Standard",
 ) -> str:
     """Generate an ISA-20 datasheet report in Markdown format."""
-    from datasheet_isa20 import build_isa20_datasheet, generate_isa20_markdown
-    from packing_emissions import recommend_packing_system
+    from datasheet_isa20 import generate_isa20_markdown
 
-    srv = result.get("service", "liquid")
-    temp_c = float(result.get("extra", {}).get("temperature_c", 25.0))
-    p1 = float(result.get("extra", {}).get("p1", 5.0))
-    fluid = fluid_name or ("Water" if srv == "liquid" else ("NaturalGas" if srv == "gas" else "Steam"))
-    packing = recommend_packing_system(srv, fluid, temp_c, p1)
-
-    sheet = build_isa20_datasheet(
-        tag_number=tag,
-        service_description=service_desc,
-        line_number=line_no,
-        pid_number=pid_no,
-        service_type=srv,
-        fluid_name=fluid,
-        sizing_result=result,
-        body_material=body_material,
-        packing_guidance=packing,
-        multicase_cases=multicase_cases,
-        bonnet_type=bonnet_type,
+    sheet = _build_isa20_sheet(
+        result, tag=tag, service_desc=service_desc, line_no=line_no, pid_no=pid_no,
+        fluid_name=fluid_name, body_material=body_material,
+        multicase_cases=multicase_cases, bonnet_type=bonnet_type,
     )
     return generate_isa20_markdown(sheet)
 
@@ -297,27 +318,12 @@ def build_isa20_html_report(
     bonnet_type: str = "Standard",
 ) -> str:
     """Generate an ISA-20 datasheet report in HTML/Excel format."""
-    from datasheet_isa20 import build_isa20_datasheet, generate_isa20_html
-    from packing_emissions import recommend_packing_system
+    from datasheet_isa20 import generate_isa20_html
 
-    srv = result.get("service", "liquid")
-    temp_c = float(result.get("extra", {}).get("temperature_c", 25.0))
-    p1 = float(result.get("extra", {}).get("p1", 5.0))
-    fluid = fluid_name or ("Water" if srv == "liquid" else ("NaturalGas" if srv == "gas" else "Steam"))
-    packing = recommend_packing_system(srv, fluid, temp_c, p1)
-
-    sheet = build_isa20_datasheet(
-        tag_number=tag,
-        service_description=service_desc,
-        line_number=line_no,
-        pid_number=pid_no,
-        service_type=srv,
-        fluid_name=fluid,
-        sizing_result=result,
-        body_material=body_material,
-        packing_guidance=packing,
-        multicase_cases=multicase_cases,
-        bonnet_type=bonnet_type,
+    sheet = _build_isa20_sheet(
+        result, tag=tag, service_desc=service_desc, line_no=line_no, pid_no=pid_no,
+        fluid_name=fluid_name, body_material=body_material,
+        multicase_cases=multicase_cases, bonnet_type=bonnet_type,
     )
     return generate_isa20_html(sheet)
 
@@ -547,7 +553,7 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
             if op_pt is None:
                 continue
             pdf.set_x(col_x)
-            pdf.cell(col_w[0], 5, f"{op_pt.opening_pct:.0f}", border=1, align="C")
+            pdf.cell(col_w[0], 6, f"{op_pt.opening_pct:.0f}", border=1, align="C")
             pdf.cell(col_w[1], 6, f"{op_pt.cv:.3f}", border=1, align="C")
             pdf.cell(col_w[2], 6, f"{op_pt.kv:.3f}", border=1, align="C")
             pdf.ln(6)

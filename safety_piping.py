@@ -135,7 +135,11 @@ def calc_wide_open_relief_capacity(
         fl = max(float(data.get("fl", 0.90)), 0.1)
         ff = (0.96 - 0.28 * math.sqrt(max(pv / pc, 0.0))) if pc > 0 else 0.96
         dp_max = (fl ** 2) * (p1 - ff * pv)
-        if dp > dp_max > 0:
+        if dp_max <= 0:
+            effective_dp = max(dp * 0.1, 0.01)
+            is_choked = True
+            notes.append("Sıvı girişte buharlaşma sınırında (P1 <= FF * Pv); iki fazlı flashing/choked tahliye beklenir.")
+        elif dp > dp_max:
             effective_dp = dp_max
             is_choked = True
             notes.append("Vana tam açık akışta kavitasyonel boğulmaya (choking) uğramaktadır.")

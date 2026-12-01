@@ -553,7 +553,7 @@ def test_pyproject_packaging_metadata():
     for m in ["api", "valve_3d", "datasheet_isa20", "joule_thomson", "multi_case", "packing_emissions", "safety_piping", "valve_curve"]:
         assert m in cfg["tool"]["setuptools"]["py-modules"]
     assert cfg["tool"]["setuptools"]["packages"] == ["webapp"]
-    assert cfg["tool"]["setuptools"]["package-data"]["webapp"] == ["*.html", "*.css", "*.js", "vendor/*.js"]
+    assert cfg["tool"]["setuptools"]["package-data"]["webapp"] == ["*.html", "*.css", "*.js", "*.json", "vendor/*.js"]
     assert cfg["tool"]["coverage"]["report"]["fail_under"] == 94
     dockerfile = (APP_DIR / "Dockerfile").read_text(encoding="utf-8")
     assert "--limit-concurrency" in dockerfile

@@ -109,3 +109,22 @@ def test_reporting_isa20_with_multicase():
     assert "Max" in html
     assert "FCV-100" in html
 
+
+def test_isa20_html_escapes_xss_and_spreadsheet_formulas():
+    sheet = build_isa20_datasheet(
+        tag_number="=cmd|' /C calc'!A0",
+        service_description="<script>alert(1)</script>",
+        line_number="+SUM(A1:A2)",
+        pid_number="-1+1",
+        service_type="liquid",
+        fluid_name="@HYPERLINK(\"http://evil\")",
+        sizing_result={"rated_cv": 40.0, "valve_dn_mm": 50, "valve_inch": '2"', "required_cv": 25.0},
+    )
+    html_out = generate_isa20_html(sheet)
+    assert "<script>" not in html_out
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_out
+    assert "&#x27;=cmd" in html_out or "'=cmd" in html_out
+    assert "&#x27;+SUM" in html_out or "'+SUM" in html_out
+    assert "&#x27;-1+1" in html_out or "'-1+1" in html_out
+    assert "&#x27;@HYPERLINK" in html_out or "'@HYPERLINK" in html_out
+

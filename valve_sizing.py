@@ -213,15 +213,15 @@ DEFAULT_VALVE_SERIES = [
 
 def _require_positive(name: str, value: float) -> float:
     value = float(value)
-    if value <= 0:
+    if not math.isfinite(value) or value <= 0:
         logger.warning("Validation failed: %s = %s (must be > 0)", name, value)
         raise ValueError(f"{name} 0'dan buyuk olmalidir.")
     return value
 
 
 def _validate_pressure_drop(p1: float, p2: float) -> float:
-    p1 = float(p1)
-    p2 = float(p2)
+    p1 = _require_positive("Giris basinci (P1)", p1)
+    p2 = _require_positive("Cikis basinci (P2)", p2)
     if p1 <= p2:
         raise ValueError("Giris basinci cikis basincindan buyuk olmalidir.")
     return p1 - p2
@@ -826,7 +826,9 @@ def size_liquid_valve_with_noise_control(
         rangeability=rangeability,
     )
 
-    result_dict = {
+    noise_val = result.get("noise_db")
+    noise_float = float(noise_val) if noise_val is not None else None
+    result_dict: dict[str, Any] = {
         "required_cv": float(result["required_cv"]),
         "required_kv": float(result["required_kv"]),
         "rated_cv": float(result["rated_cv"]),
@@ -835,14 +837,14 @@ def size_liquid_valve_with_noise_control(
         "valve_inch": str(result["valve_inch"]),
         "delta_p_bar": float(result["delta_p_bar"]),
         "is_choked": bool(result["is_choked"]),
-        "noise_db": float(result["noise_db"]),
+        "noise_db": noise_float,
         "opening_percent": float(result["opening_percent"]),
         "warning": str(result.get("warning", "")),
         "service": str(result["service"]),
         "extra": dict(result.get("extra", {})),
     }
 
-    if float(result["noise_db"]) <= max_noise_db:
+    if noise_float is None or noise_float <= max_noise_db:
         return result_dict
 
     # Noise exceeds limit: try next larger valve size
@@ -873,17 +875,19 @@ def size_liquid_valve_with_noise_control(
         rangeability=rangeability,
     )
 
-    result_dict["alt"] = {
-        "required_cv": float(alt_result["required_cv"]),
-        "rated_cv": float(alt_result["rated_cv"]),
-        "valve_dn_mm": int(alt_result["valve_dn_mm"]),
-        "valve_inch": str(alt_result["valve_inch"]),
-        "noise_db": float(alt_result["noise_db"]),
-        "opening_percent": float(alt_result["opening_percent"]),
-        "reason": f"Noise {float(result['noise_db']):.1f} dBA exceeds {max_noise_db:.0f} dBA limit; "
-                  f"selected larger valve DN{int(alt_result['valve_dn_mm'])} to reduce noise to "
-                  f"{float(alt_result['noise_db']):.1f} dBA.",
-    }
+    alt_noise = alt_result.get("noise_db")
+    if alt_noise is not None and float(alt_noise) < noise_float:
+        result_dict["alt"] = {
+            "required_cv": float(alt_result["required_cv"]),
+            "rated_cv": float(alt_result["rated_cv"]),
+            "valve_dn_mm": int(alt_result["valve_dn_mm"]),
+            "valve_inch": str(alt_result["valve_inch"]),
+            "noise_db": float(alt_noise),
+            "opening_percent": float(alt_result["opening_percent"]),
+            "reason": f"Noise {noise_float:.1f} dBA exceeds {max_noise_db:.0f} dBA limit; "
+                      f"selected larger valve DN{int(alt_result['valve_dn_mm'])} to reduce noise to "
+                      f"{float(alt_noise):.1f} dBA.",
+        }
 
     return result_dict
 
@@ -911,7 +915,7 @@ def size_gas_valve(
     fl = _require_positive("FL", data.fl)
     fd = _require_positive("Fd", data.fd)
     xt = _require_positive("xT", data.xt)
-    if not math.isfinite(xt) or xt > 1.0:
+    if xt > 1.0:
         raise ValueError("xT 0 ile 1 arasinda olmalidir.")
     delta_p_bar = _validate_pressure_drop(data.inlet_pressure_bar_a, data.outlet_pressure_bar_a)
 
@@ -1038,6 +1042,7 @@ def size_gas_valve(
             "valve_inch": valve.inch,
             "delta_p_bar": delta_p_bar,
             "flow": data.flow_nm3h,
+            "volumetric_flow_m3_h": q_actual_m3h,
             "p1": data.inlet_pressure_bar_a,
             "p2": data.outlet_pressure_bar_a,
             "temperature_c": data.temperature_c,
@@ -1150,15 +1155,21 @@ def size_steam_valve(
     k = _require_positive("Isi kapasite orani", data.specific_heat_ratio)
     z = _require_positive("Sikistirilabilirlik", data.z)
     xt = _require_positive("xT", data.xt)
+    if xt > 1.0:
+        raise ValueError("xT degeri 1.0'dan buyuk olamaz.")
     fl = _require_positive("FL", data.fl)
     fd = _require_positive("Fd", data.fd)
     delta_p_bar = _validate_pressure_drop(data.inlet_pressure_bar_a, data.outlet_pressure_bar_a)
 
     iapws_ok = False
     coolprop_ok = False
-    from fluid_properties import get_steam_properties_iapws
+    from fluid_properties import get_saturated_steam_temperature, get_steam_properties_iapws
 
-    iapws_props = get_steam_properties_iapws(data.inlet_pressure_bar_a, data.temperature_c)
+    t_sat = get_saturated_steam_temperature(data.inlet_pressure_bar_a)
+    is_near_sat = abs(data.temperature_c - t_sat) <= 0.5
+    is_subcooled = data.temperature_c < t_sat - 2.0
+
+    iapws_props = None if is_near_sat else get_steam_properties_iapws(data.inlet_pressure_bar_a, data.temperature_c)
     if iapws_props is not None:
         density = iapws_props["density_kg_m3"]
         mu = iapws_props["viscosity_pa_s"]
@@ -1170,14 +1181,16 @@ def size_steam_valve(
         import CoolProp.CoolProp as CP  # noqa: N817
         p_pa = data.inlet_pressure_bar_a * 1e5
         try:
-            density = CP.PropsSI("D", "P", p_pa, "T", t_k, "Water")
-            mu = CP.PropsSI("V", "P", p_pa, "T", t_k, "Water")
+            q_or_t_key = "Q" if is_near_sat else "T"
+            q_or_t_val = 1.0 if is_near_sat else t_k
+            density = CP.PropsSI("D", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
+            mu = CP.PropsSI("V", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
             mw = CP.PropsSI("M", "Water") * 1000.0
-            cp = CP.PropsSI("CPMASS", "P", p_pa, "T", t_k, "Water")
-            cv = CP.PropsSI("CVMASS", "P", p_pa, "T", t_k, "Water")
+            cp = CP.PropsSI("CPMASS", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
+            cv = CP.PropsSI("CVMASS", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
             if cv > 0:
                 k = cp / cv
-            z = CP.PropsSI("Z", "P", p_pa, "T", t_k, "Water")
+            z = CP.PropsSI("Z", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
             coolprop_ok = True
         except Exception:
             density = (data.inlet_pressure_bar_a * 1e5 * 0.018015) / (8.314 * t_k * max(z, 0.001))
@@ -1200,7 +1213,7 @@ def size_steam_valve(
 
     def _eval(d1: float, d2: float, d: float) -> dict[str, Any]:
         try:
-            return cast(dict[str, Any], size_control_valve_g(
+            res = cast(dict[str, Any], size_control_valve_g(
                 T=t_k, MW=mw, mu=mu, gamma=k, Z=z,
                 P1=data.inlet_pressure_bar_a * 1e5,
                 P2=data.outlet_pressure_bar_a * 1e5,
@@ -1208,15 +1221,17 @@ def size_steam_valve(
                 D1=d1, D2=d2, d=d, FL=fl, Fd=fd, xT=xt, full_output=True,
             ))
         except (ValueError, ZeroDivisionError):
-            fallback = cast(dict[str, Any], size_control_valve_g(
+            res = cast(dict[str, Any], size_control_valve_g(
                 T=t_k, MW=mw, mu=mu, gamma=k, Z=z,
                 P1=data.inlet_pressure_bar_a * 1e5,
                 P2=data.outlet_pressure_bar_a * 1e5,
                 Q=flow_nm3h / 3600.0,
                 FL=fl, Fd=fd, xT=xt, full_output=True,
             ))
-            fallback["FP"] = 1.0
-            return fallback
+            res["FP"] = 1.0
+        if data.fp != 1.0 and res.get("FP"):
+            res["Kv"] = res["Kv"] * (res["FP"] / data.fp)
+        return res
 
     valve, details, overflow = _size_iteration(
         valve_series, data.pipe_inlet_diameter_mm, data.pipe_outlet_diameter_mm, _eval,
@@ -1227,8 +1242,6 @@ def size_steam_valve(
     required_kv = details["Kv"]
     required_cv = kv_to_cv(required_kv)
     fp_val = data.fp if data.fp != 1.0 else (details.get("FP") or 1.0)
-    if data.fp != 1.0 and details.get("FP"):
-        required_cv = required_cv * (details["FP"] / data.fp)
     opening_metrics = _opening_metrics(
         required_cv, valve.cv_rated, design_margin_pct, flow_characteristic, rangeability,
     )
@@ -1250,6 +1263,11 @@ def size_steam_valve(
     kv_iec_direct_mass = cv_to_kv(cv_iec_direct_mass)
 
     warning = "Steam sizing IEC/ISA'ya yaklastirilmistir; yine de final secim vendor yazilimi ile dogrulanmali."
+    if is_subcooled:
+        warning += (
+            f" Uyari: Girilen sicaklik ({data.temperature_c:.1f} C) doyma sicakliginin ({t_sat:.1f} C) altinda; "
+            "akiskan islak buhar veya sivi su fazinda olabilir."
+        )
     if not iapws_ok and not coolprop_ok:
         warning += " Uyari: CoolProp devre disi, ideal gaz yaklasimi kullanildi (30 bar(a) uzerinde hata >%10)."
     if target_dn_mm is not None and target_dn_mm > 0:
@@ -1320,6 +1338,7 @@ def size_steam_valve(
             "valve_inch": valve.inch,
             "delta_p_bar": delta_p_bar,
             "flow": data.flow_kg_h,
+            "volumetric_flow_m3_h": q_actual_m3h,
             "p1": data.inlet_pressure_bar_a,
             "p2": data.outlet_pressure_bar_a,
             "temperature_c": data.temperature_c,

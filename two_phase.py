@@ -40,9 +40,12 @@ def cavitation_index(
 
     sigma = (P1 - Pv) / (P1 - P2)
 
-    sigma > 1.0 : no cavitation
-    0.5 < sigma < 1.0 : incipient cavitation
-    sigma < 0.5 : full cavitation / flashing
+    ISA-RP75.23 thresholds (at FL=0.90):
+    sigma > 2.0 : no cavitation
+    1.5 < sigma <= 2.0 : incipient cavitation
+    1.1 < sigma <= 1.5 : moderate / constant cavitation
+    1.0 < sigma <= 1.1 : severe / choked cavitation
+    sigma <= 1.0 : flashing / full cavitation (P2 <= Pv)
 
     Note: IEC 60534-8-4 expresses the same quantity as xFz = 1/sigma;
     use `xfz_cavitation_factor` for the IEC notation.
@@ -73,7 +76,7 @@ def xfz_cavitation_factor(
     xFz = (P1 - P2) / (P1 - Pv) = 1 / sigma
 
     xFz < 1.0 indicates potential cavitation (values approaching 1.0 from
-    below imply incipient cavitation; small xFz implies severe cavitation).
+    below imply severe/choked cavitation; small xFz implies low cavitation risk).
 
     Parameters
     ----------
@@ -107,13 +110,13 @@ def cavitation_severity(sigma: float, fl: float = 0.90) -> str:
     """
     scale = (fl / 0.90) ** 2 if fl > 0 else 1.0
     sigma_eff = sigma * scale
-    if sigma_eff >= 1.0:
+    if sigma_eff > 2.0:
         return "Kavitasyon yok"
-    if sigma_eff >= 0.7:
+    if sigma_eff > 1.5:
         return "Hafif kavitasyon"
-    if sigma_eff >= 0.5:
+    if sigma_eff > 1.1:
         return "Orta kavitasyon"
-    if sigma_eff >= 0.3:
+    if sigma_eff > 1.0:
         return "Siddetli kavitasyon"
     return "Flashing / tam kavitasyon"
 

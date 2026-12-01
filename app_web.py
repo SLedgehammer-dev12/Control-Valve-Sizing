@@ -243,7 +243,13 @@ def _apply_pending_project_load() -> None:
         if key in st.session_state or key.startswith(("liquid_", "gas_", "steam_")):
             st.session_state[key] = value
     if "vendor_key" in data:
-        st.session_state.vendor_key = data["vendor_key"]
+        vk = str(data["vendor_key"])
+        options = get_vendor_options()
+        if vk in options:
+            st.session_state.vendor_key = vk
+        else:
+            st.session_state.vendor_key = options[0]
+            st.session_state["_project_load_warning"] = f"Bilinmeyen üretici '{vk}' varsayılan '{options[0]}' olarak ayarlandı."
     service = str(pending.get("service") or data.get("service") or "liquid").lower()
     if service in SERVICE_TITLES:
         st.session_state.service = SERVICE_TITLES[service]
@@ -268,21 +274,7 @@ def _sync_service_from_slider() -> None:
 
 
 def _vendor_meta(vendor_key: str) -> dict:
-    definition = get_vendor_definition(vendor_key)
-    return {
-        "vendor": definition.vendor,
-        "family": definition.family,
-        "style": definition.style,
-        "service": definition.service,
-        "FL": definition.fl,
-        "xT": definition.xt,
-        "Fd": definition.fd,
-        "opening": definition.opening_desc,
-        "source": definition.source_note,
-        "source_url": definition.source_url,
-        "pressure_class": definition.pressure_class,
-        "leakage_class": definition.leakage_class,
-    }
+    return get_vendor_definition(vendor_key).to_meta()
 
 
 @st.cache_data(show_spinner=False)
@@ -326,7 +318,7 @@ def _cv_margin_surface(
                     ),
                     valve_series=[],
                     valve_meta={},
-                    design_margin_pct=margin_val,
+                    design_margin_pct=margin_val * 100.0,
                     flow_characteristic=characteristic,
                 )
                 row.append(float(r["required_cv"]))
@@ -682,9 +674,10 @@ def render_result(result: SizingResult) -> None:
 
         with tab_3d:
             st.markdown("### 3D Vana Karakteristik Eğrisi")
-            st.markdown("Bu 3D yüzey, vananın açıklık ve tasarım marjına göre gerekli Cv değerlerinin değişimini gösterir.")
-
-            if st.checkbox("3D Cv Marj Yüzeyini Hesapla ve Göster", value=False, key="cb_show_3d_cv_surface"):
+            if result.get("service") != "liquid":
+                st.info("3D Cv marj yüzeyi yalnızca sıvı servisi için desteklenmektedir.")
+            elif st.checkbox("3D Cv Marj Yüzeyini Hesapla ve Göster", value=False, key="cb_show_3d_cv_surface"):
+                st.markdown("Bu 3D yüzey, vananın açıklık ve tasarım marjına göre gerekli Cv değerlerinin değişimini gösterir.")
                 openings, margins, z_matrix = _cv_margin_surface(
                     float(result["required_cv"]),
                     float(result.get("p1", 8.0)),
@@ -1202,6 +1195,12 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
         try:
             summary = evaluate_gas_mixture(st.session_state.gas_rows, basis, inlet_pressure, temperature_c, gas_model)
             st.session_state.gas_summary = summary
+            if summary.phase in ("liquid", "supercritical_liquid", "two_phase"):
+                phase_name = "sıvı (LNG / yoğuşmuş)" if summary.phase != "two_phase" else "iki fazlı"
+                raise ValueError(
+                    f"Girilen P/T'de gaz {phase_name} fazındadır. "
+                    "Gaz IEC formülleri sıvı veya iki fazlı akışa uygulanamaz; Sıvı servisi seçilmelidir."
+                )
             flow_nm3h = gas_flow_to_nm3h(
                 flow_value,
                 flow_unit,
@@ -1356,28 +1355,32 @@ def render_steam_section(vendor_key: str) -> tuple[dict | None, dict]:
         "Z": f"{z_value:.6f}",
     }
 
-    try:
-        result = size_steam_valve(
-            SteamSizingInput(
-                flow_kg_h=flow_kg_h,
-                inlet_pressure_bar_a=inlet_pressure,
-                outlet_pressure_bar_a=outlet_pressure,
-                temperature_c=temperature_c,
-                specific_heat_ratio=gamma,
-                z=z_value,
-                xt=vendor.xt or 0.72,
-                fl=vendor.fl or 0.9,
-                fd=vendor.fd or 1.0,
-            ),
-            valve_series=list(vendor.sizes),
-            valve_meta=_vendor_meta(vendor_key),
-            design_margin_pct=st.session_state.design_margin,
-            flow_characteristic=st.session_state.flow_characteristic,
-        )
-        _live_render("Steam", result, fluid_summary)
-    except Exception as exc:
-        st.error(f"Buhar sizing hesaplamasi yapilirken hata olustu: {exc}")
+    if steam_eval.get("is_wet"):
+        st.error("Islak/iki fazlı buhar için sıvı-buhar iki fazlı model kullanılmalıdır; kızgın veya doymuş buhar girin.")
         st.session_state.last_result = None
+    else:
+        try:
+            result = size_steam_valve(
+                SteamSizingInput(
+                    flow_kg_h=flow_kg_h,
+                    inlet_pressure_bar_a=inlet_pressure,
+                    outlet_pressure_bar_a=outlet_pressure,
+                    temperature_c=temperature_c,
+                    specific_heat_ratio=gamma,
+                    z=z_value,
+                    xt=vendor.xt or 0.72,
+                    fl=vendor.fl or 0.9,
+                    fd=vendor.fd or 1.0,
+                ),
+                valve_series=list(vendor.sizes),
+                valve_meta=_vendor_meta(vendor_key),
+                design_margin_pct=st.session_state.design_margin,
+                flow_characteristic=st.session_state.flow_characteristic,
+            )
+            _live_render("Steam", result, fluid_summary)
+        except Exception as exc:
+            st.error(f"Buhar sizing hesaplamasi yapilirken hata olustu: {exc}")
+            st.session_state.last_result = None
 
     st.markdown('</div>', unsafe_allow_html=True)
     valid = st.session_state.last_result and st.session_state.last_result["service"] == "steam"
@@ -1681,10 +1684,17 @@ def main() -> None:
         **slider_kwargs,
     )
 
+    load_warn = st.session_state.pop("_project_load_warning", None)
+    if load_warn:
+        st.sidebar.warning(load_warn)
+
+    vendor_options = get_vendor_options()
+    if st.session_state.vendor_key not in vendor_options:
+        st.session_state.vendor_key = vendor_options[0]
     vendor_key = st.sidebar.selectbox(
         "Vendor representative trim",
-        get_vendor_options(),
-        index=get_vendor_options().index(st.session_state.vendor_key),
+        vendor_options,
+        index=vendor_options.index(st.session_state.vendor_key),
     )
     st.session_state.vendor_key = vendor_key
 

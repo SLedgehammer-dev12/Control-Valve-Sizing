@@ -329,7 +329,6 @@
                 <button class="secondary" type="button" id="gas-composition-add">+ Bileşen</button>
                 <button class="secondary" type="button" id="gas-composition-clear">Temizle</button>
                 <button class="secondary" type="button" id="gas-composition-normalize">100'e normalize et</button>
-                <button class="secondary" type="button" id="gas-composition-save">Karışımı Sakla</button>
                 <span class="composition-total" id="gas-composition-total" role="status" aria-live="polite">Toplam: %0</span>
               </div>
               <p class="hint" id="gas-composition-note">Toplam %100 değilse API pozitif toplamı 100'e normalize eder; normalize düğmesi taslağı da ölçekler.</p>
@@ -434,7 +433,7 @@
               <span class="section-tag">IAPWS-IF97 / CoolProp</span>
             </div>
             <div class="steam-status-card">
-              <p class="hint">Buhar yoğunluğu, viskozitesi ve izentropik katsayısı ($k$) girilen $P_1$ basıncı ve $T_1$ sıcaklığına göre resmi IAPWS-IF97 buhar tabloları üzerinden otomatik olarak hesaplanır (Kızgın buhar veya Doygun buhar fazı).</p>
+              <p class="hint">Buhar yoğunluğu, viskozitesi ve izentropik katsayısı (k) girilen P₁ basıncı ve T₁ sıcaklığına göre resmi IAPWS-IF97 buhar tabloları üzerinden otomatik olarak hesaplanır (Kızgın buhar veya Doygun buhar fazı).</p>
             </div>
             <div class="phase-alert-banner" id="steam-phase-alert" hidden>
               <div class="phase-alert-icon">💧</div>
@@ -541,7 +540,7 @@
               <div class="band-zone zone-ok" title="İdeal Kontrol Aralığı (%20-%80)"></div>
               <div class="band-zone zone-warn" title="Kapasite Sınırı (%80-%90)"></div>
               <div class="band-zone zone-high" title="Doygunluk Riski (%90-%100)"></div>
-              <div class="band-pin" id="band-pin" style="left: 50%;"></div>
+              <div class="band-pin" id="band-pin"></div>
             </div>
             <div class="band-labels">
               <span>%0 Sit</span>
@@ -753,7 +752,7 @@
   </main>
 
   <!-- Report Modal Dialog -->
-  <dialog id="report-modal" class="app-modal">
+  <dialog id="report-modal" class="app-modal" aria-labelledby="modal-report-title">
     <div class="modal-card">
       <div class="modal-head">
         <h3 id="modal-report-title">Rapor Görüntüleyici</h3>
@@ -768,10 +767,10 @@
   </dialog>
 
   <!-- Unit Converter Modal -->
-  <dialog id="converter-modal" class="app-modal">
+  <dialog id="converter-modal" class="app-modal" aria-labelledby="modal-converter-title">
     <div class="modal-card converter-card">
       <div class="modal-head">
-        <h3>Hızlı Birim Dönüştürücü</h3>
+        <h3 id="modal-converter-title">Hızlı Birim Dönüştürücü</h3>
         <button type="button" class="close-btn" id="modal-converter-close" aria-label="Kapat">✕</button>
       </div>
       <div class="modal-body">
@@ -822,10 +821,10 @@
   </dialog>
 
   <!-- Shortcuts Modal -->
-  <dialog id="shortcuts-modal" class="app-modal">
+  <dialog id="shortcuts-modal" class="app-modal" aria-labelledby="modal-shortcuts-title">
     <div class="modal-card shortcuts-card">
       <div class="modal-head">
-        <h3>Klavye Kısayolları</h3>
+        <h3 id="modal-shortcuts-title">Klavye Kısayolları</h3>
         <button type="button" class="close-btn" id="modal-shortcuts-close" aria-label="Kapat">✕</button>
       </div>
       <div class="modal-body">

@@ -1280,6 +1280,7 @@ kbd {
   position: absolute;
   top: -3px;
   bottom: -3px;
+  left: 50%;
   width: 5px;
   background: #ffffff;
   border-radius: 2px;

@@ -46,8 +46,10 @@ py-modules = [
     "api",
     "app_desktop",
     "app_web",
+    "app_web_launcher",
     "config",
     "datasheet_isa20",
+    "flow_2d_model",
     "fluid_properties",
     "joule_thomson",
     "multi_case",
@@ -69,7 +71,7 @@ py-modules = [
 packages = ["webapp"]
 
 [tool.setuptools.package-data]
-webapp = ["*.html", "*.css", "*.js", "vendor/*.js"]
+webapp = ["*.html", "*.css", "*.js", "*.json", "vendor/*.js"]
 
 [tool.ruff]
 line-length = 150
@@ -93,7 +95,7 @@ exclude = ["vendor", "dist", "build"]
 
 [tool.coverage.run]
 source = ["."]
-omit = ["test_*.py", ".pytest_cache/*", "app_desktop.py"]
+omit = ["test_*.py", ".pytest_cache/*", "app_desktop.py", "app_web_launcher.py", "rthook_*.py"]
 
 [tool.coverage.report]
 fail_under = 94

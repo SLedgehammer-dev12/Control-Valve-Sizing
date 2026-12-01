@@ -541,6 +541,7 @@ def get_gas_saturation_info(
     gas_preset_or_fluid: str,
     pressure_bar_a: float,
     composition: list[dict[str, Any]] | None = None,
+    composition_basis: str = "molar",
 ) -> dict[str, Any]:
     """Calculate saturation / bubble / dew point temperatures for gas preset or composition."""
     from config import GAS_PRESETS
@@ -551,8 +552,15 @@ def get_gas_saturation_info(
         if len(cleaned) == 1:
             return _pure_gas_sat(cleaned[0]["component"], p_pa)
         mix_str = "&".join(c["component"] for c in cleaned)
-        fracs = [c["fraction_pct"] / 100.0 for c in cleaned]
-        return _mixture_gas_sat(mix_str, fracs, p_pa, cleaned[0]["component"])
+        if composition_basis.strip().lower() == "mass":
+            moles = [c["fraction_pct"] / max(get_molecular_weight(c["component"]), 1e-6) for c in cleaned]
+            total_moles = sum(moles) or 1.0
+            fracs = [m / total_moles for m in moles]
+        else:
+            total_pct = sum(c["fraction_pct"] for c in cleaned) or 100.0
+            fracs = [c["fraction_pct"] / total_pct for c in cleaned]
+        dom_comp = max(cleaned, key=lambda c: c["fraction_pct"])["component"]
+        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp)
 
     if gas_preset_or_fluid in GAS_PRESETS:
         comps = GAS_PRESETS[gas_preset_or_fluid]["components"]
@@ -560,7 +568,8 @@ def get_gas_saturation_info(
             return _pure_gas_sat(comps[0]["component"], p_pa)
         mix_str = "&".join(c["component"] for c in comps)
         fracs = [c["fraction_pct"] / 100.0 for c in comps]
-        return _mixture_gas_sat(mix_str, fracs, p_pa, comps[0]["component"])
+        dom_comp = max(comps, key=lambda c: c["fraction_pct"])["component"]
+        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp)
 
     return _pure_gas_sat(canonical_gas_component(gas_preset_or_fluid), p_pa)
 
@@ -590,7 +599,7 @@ def evaluate_gas_phase_state(
     density = summary.density_kg_m3 if summary else None
     z = summary.z if summary else 1.0
 
-    sat_info = get_gas_saturation_info(name, pressure_bar_a, composition=composition)
+    sat_info = get_gas_saturation_info(name, pressure_bar_a, composition=composition, composition_basis=composition_basis)
     t_sat = sat_info.get("t_sat_c")
     t_bubble = sat_info.get("t_bubble_c")
     t_dew = sat_info.get("t_dew_c")
@@ -779,7 +788,7 @@ def get_thermo_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: flo
         return {
             "density_kg_m3": float(rho),
             "viscosity_pa_s": float(mu) if mu else 1e-5,
-            "cp_kj_kgk": float(cp) if cp else 1.0,
+            "cp_j_kgk": float(cp) if cp else 1000.0,
             "specific_heat_ratio": None,
             "z": float(z) if z else 1.0,
             "molecular_weight": float(mw) if mw else 28.96,
@@ -817,6 +826,7 @@ def _evaluate_chemicals_state(fluid: str, pressure_bar_a: float, temperature_c: 
         if tr < 1.0 or pr > 0.1:
             z = 1.0 + (0.083 - 0.422 / (tr ** 1.6)) * pr / tr
             z = max(z, 0.2)
+    rho = rho / z
     return {
         "density_kg_m3": rho,
         "viscosity_pa_s": _gas_viscosity_fallback(t_k),
@@ -890,14 +900,14 @@ def get_pure_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: float
         rho = thermo_state["density_kg_m3"]
         mu = thermo_state["viscosity_pa_s"]
         mw = thermo_state["molecular_weight"]
-        cp_kj = thermo_state["cp_kj_kgk"]
+        cp_j = thermo_state["cp_j_kgk"]
         z = thermo_state["z"]
         return {
             "density_kg_m3": rho,
             "vapor_pressure_bar_a": 0.0,
             "viscosity_pa_s": mu,
-            "cp_j_kgk": cp_kj * 1000.0,
-            "cv_j_kgk": cp_kj * 1000.0 / 1.4,
+            "cp_j_kgk": cp_j,
+            "cv_j_kgk": cp_j / 1.4,
             "z": z,
             "molecular_weight": mw,
             "critical_pressure_bar_a": 0.0,

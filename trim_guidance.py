@@ -110,12 +110,15 @@ def evaluate_cavitation_severity(
     warnings: list[str] = []
     notes: list[str] = []
 
-    if p1 <= pv:
+    if p1 <= pv or (p1 - dp) <= pv:
         severity = "Buharlaşma (Flashing)"
         stages = 1
         trim = "Anti-Flash genişleme gövdesi (Angle Body) + Stellite kaplama"
         max_dp_stage = dp
-        warnings.append("Akışkan girişte kaynıyor (P1 <= Pv). Kavitasyon değil iki fazlı flashing rejimindedir.")
+        if p1 <= pv:
+            warnings.append("Akışkan girişte kaynıyor (P1 <= Pv). Kavitasyon değil iki fazlı flashing rejimindedir.")
+        else:
+            warnings.append("Çıkış basıncı buharlaşma basıncının altında (P2 <= Pv). Akışkan iki fazlı flashing rejimindedir.")
         notes.append("Yüksek hızlı sıvı damlacık erozyonuna karşı gövde genişletilmeli ve sertleştirilmiş yüzey seçilmelidir.")
     elif sigma_eff > 2.0:
         severity = "Güvenli (Kavitasyonsuz)"

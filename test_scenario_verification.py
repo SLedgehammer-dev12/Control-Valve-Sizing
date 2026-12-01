@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 
 from verify_scenarios import (
-    run_scenario_verification,
     verify_design_margin,
     verify_gas_choked_analytic,
     verify_gas_energy_blend,
@@ -44,9 +43,3 @@ SCENARIO_FUNCTIONS = [
 def test_scenario_verification(runner):
     result = runner()
     assert result.passed, result.detail
-
-
-def test_all_scenarios_pass():
-    results = run_scenario_verification()
-    failed = [r for r in results if not r.passed]
-    assert not failed, "\n".join(f"{r.name}: {r.detail}" for r in failed)

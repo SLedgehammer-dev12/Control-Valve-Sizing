@@ -54,7 +54,7 @@ ACTUATOR_CATALOG: dict[str, ActuatorDefinition] = {
         manufacturer="Generic", model="DA-350",
         piston_diameter_mm=350.0, spring_range_bar=(0.2, 1.0),
         supply_bar=5.0, thrust_open_n=28000.0, thrust_close_n=19000.0,
-        stroke_mm=75.0,
+        stroke_mm=80.0,
     ),
 }
 
@@ -233,8 +233,8 @@ def select_actuator(
         }
 
     act = ACTUATOR_CATALOG[best]
-    thrust_n = max(act.thrust_open_n, act.thrust_close_n)
-    margin_pct = (thrust_n / required_thrust_n - 1.0) * 100.0
+    thrust_n = min(act.thrust_open_n, act.thrust_close_n)
+    margin_pct = (thrust_n / required_thrust_n - 1.0) * 100.0 if required_thrust_n > 0 else 0.0
     return {
         "selected": True,
         "model": best,

@@ -73,8 +73,19 @@ def _resolve_coolprop_fluid_name(fluid: str) -> str:
         "Etan": "Ethane",
         "Butane": "Butane",
         "Bütan": "Butane",
+        "CH4": "Methane",
+        "C2H6": "Ethane",
+        "C3H8": "Propane",
+        "C4H10": "Butane",
+        "N2": "Nitrogen",
+        "O2": "Oxygen",
+        "H2": "Hydrogen",
+        "Ar": "Argon",
+        "He": "Helium",
     }
-    return mapping.get(f_clean, f_clean)
+    if f_clean in mapping:
+        return mapping[f_clean]
+    return mapping.get(f_clean.upper(), f_clean)
 
 
 def _calc_isenthalpic_t2(cp_fluid: str, p1_pa: float, p2_pa: float, t1_k: float) -> float:
@@ -100,6 +111,8 @@ def calc_joule_thomson_drop(
         raise ValueError(f"Giriş basıncı ({p1_bar_a} bar) çıkış basıncından ({p2_bar_a} bar) büyük olmalıdır.")
     if p2_bar_a <= 0.0:
         raise ValueError(f"Çıkış basıncı ({p2_bar_a} bar) sıfırdan büyük olmalıdır.")
+    if float(t1_c) <= -273.15:
+        raise ValueError(f"Giriş sıcaklığı ({t1_c} °C) mutlak sıfırın üzerinde olmalıdır.")
 
     p1_pa = float(p1_bar_a) * 1e5
     p2_pa = float(p2_bar_a) * 1e5

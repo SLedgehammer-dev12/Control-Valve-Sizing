@@ -32,6 +32,53 @@ class VendorValveDefinition:
     leakage_class: str = "IV"
     region: str = "Global"
 
+    def to_meta(self, service: str | None = None) -> dict[str, Any]:
+        """Return metadata dict for API, reporting, and UI consumers."""
+        if service == "steam":
+            return {
+                "vendor": self.vendor,
+                "family": self.family,
+                "style": self.style,
+                "xT": self.xt,
+                "pressure_class": self.pressure_class,
+                "leakage_class": self.leakage_class,
+            }
+        if service == "liquid":
+            return {
+                "vendor": self.vendor,
+                "family": self.family,
+                "style": self.style,
+                "FL": self.fl,
+                "Fd": self.fd,
+                "pressure_class": self.pressure_class,
+                "leakage_class": self.leakage_class,
+            }
+        if service == "gas":
+            return {
+                "vendor": self.vendor,
+                "family": self.family,
+                "style": self.style,
+                "FL": self.fl,
+                "Fd": self.fd,
+                "xT": self.xt,
+                "pressure_class": self.pressure_class,
+                "leakage_class": self.leakage_class,
+            }
+        return {
+            "vendor": self.vendor,
+            "family": self.family,
+            "style": self.style,
+            "service": self.service,
+            "FL": self.fl,
+            "xT": self.xt,
+            "Fd": self.fd,
+            "opening": self.opening_desc,
+            "source": self.source_note,
+            "source_url": self.source_url,
+            "pressure_class": self.pressure_class,
+            "leakage_class": self.leakage_class,
+        }
+
 
 FISHER_VENDOR_CATALOG: dict[str, VendorValveDefinition] = {
     "fisher_globe_eqpct": VendorValveDefinition(
@@ -719,9 +766,10 @@ def find_catalog_matches(
             if valve.cv_rated < target_cv * 0.90:
                 continue
             ratio = min(max(target_cv / valve.cv_rated, 1e-4), 1.0)
-            if flow_characteristic == "linear":
+            char_norm = (flow_characteristic or "equal_percentage").strip().lower()
+            if char_norm == "linear":
                 opening = ratio * 100.0
-            elif flow_characteristic == "quick_opening":
+            elif char_norm in {"quick_opening", "quick", "qo"}:
                 opening = (ratio ** 2) * 100.0
             else:
                 r = max(rangeability, 10.0)

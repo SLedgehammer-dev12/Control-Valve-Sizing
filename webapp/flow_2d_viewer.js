@@ -419,9 +419,15 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.restore();
   }
 
-  function renderFrame() {
-    if (document.hidden || !canvas.offsetParent) {
+  function scheduleFrame() {
+    if (!animId) {
       animId = requestAnimationFrame(renderFrame);
+    }
+  }
+
+  function renderFrame() {
+    animId = 0;
+    if (document.hidden || !canvas.offsetParent) {
       return;
     }
 
@@ -442,14 +448,15 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.drawImage(offscreenCanvas, 0, 0, w, h);
       drawGeometry(w, h);
       drawParticles(w, h);
+      if (showParticles) {
+        scheduleFrame();
+      }
     } else {
       ctx.fillStyle = "#64748b";
       ctx.font = "13px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("Hesaplama bekleniyor…", w / 2, h / 2);
     }
-
-    animId = requestAnimationFrame(renderFrame);
   }
 
   function handleMouseMove(evt) {
@@ -489,12 +496,25 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     hud.hidden = false;
     hud.style.left = `${Math.min(w - 240, Math.max(10, px + 12))}px`;
     hud.style.top = `${Math.min(h - 100, Math.max(10, py + 12))}px`;
-    hud.innerHTML = `
-      <div><b>Konum:</b> X = ${x.toFixed(1)} mm | r = ${Math.abs(y).toFixed(1)} mm</div>
-      <div><b>Hız:</b> ${f.vm.toFixed(1)} m/s (u: ${f.u >= 0 ? "+" : ""}${f.u.toFixed(1)}, v: ${f.v >= 0 ? "+" : ""}${f.v.toFixed(1)})</div>
-      <div><b>Basınç:</b> ${f.p.toFixed(3)} bar(a) | <b>Mach:</b> ${f.m.toFixed(2)}</div>
-      <div style="color:${zoneColor};font-size:0.75rem;font-weight:600;margin-top:2px;">${cellName}</div>
-    `;
+    const makeHudLine = (label, text) => {
+      const div = document.createElement("div");
+      const b = document.createElement("b");
+      b.textContent = label;
+      div.append(b, document.createTextNode(` ${text}`));
+      return div;
+    };
+    const zoneEl = document.createElement("div");
+    zoneEl.style.color = zoneColor;
+    zoneEl.style.fontSize = "0.75rem";
+    zoneEl.style.fontWeight = "600";
+    zoneEl.style.marginTop = "2px";
+    zoneEl.textContent = cellName;
+    hud.replaceChildren(
+      makeHudLine("Konum:", `X = ${x.toFixed(1)} mm | r = ${Math.abs(y).toFixed(1)} mm`),
+      makeHudLine("Hız:", `${f.vm.toFixed(1)} m/s (u: ${f.u >= 0 ? "+" : ""}${f.u.toFixed(1)}, v: ${f.v >= 0 ? "+" : ""}${f.v.toFixed(1)})`),
+      makeHudLine("Basınç:", `${f.p.toFixed(3)} bar(a) | Mach: ${f.m.toFixed(2)}`),
+      zoneEl,
+    );
   }
 
   function handleMouseLeave() {
@@ -509,6 +529,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     layerSel.addEventListener("change", (e) => {
       activeLayer = e.target.value;
       heatmapDirty = true;
+      scheduleFrame();
     });
   }
 
@@ -516,17 +537,24 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   if (partCheck) {
     partCheck.addEventListener("change", (e) => {
       showParticles = e.target.checked;
+      scheduleFrame();
     });
   }
 
-  // Start loop
-  animId = requestAnimationFrame(renderFrame);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) scheduleFrame();
+  });
+  window.addEventListener("resize", scheduleFrame);
+
+  // Initial render
+  scheduleFrame();
 
   return {
     update(data) {
       simData = data;
       heatmapDirty = true;
       initParticles(280);
+      scheduleFrame();
       if (data?.summary) {
         const s = data.summary;
         const setTxt = (id, val) => {

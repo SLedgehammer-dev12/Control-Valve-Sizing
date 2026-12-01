@@ -1101,3 +1101,104 @@ def test_api_size_steam_contains_direct_mass() -> None:
     assert data["cv_iec_direct_mass"] > 0
     assert "kv_iec_direct_mass" in data
 
+
+def test_api_untested_endpoints_and_security_boundaries() -> None:
+    liquid_res = client.post("/api/size/liquid", json=dict(LIQUID, advanced_two_phase=True, target_dn_mm=50.0))
+    assert liquid_res.status_code == 200
+    liquid_data = liquid_res.json()
+    assert liquid_data["two_phase_analysis"]["enabled"] is True
+
+    steam_res = client.post(
+        "/api/size/steam",
+        json={
+            "flow_value": 1500.0,
+            "flow_unit": "kgh",
+            "p1_value": 10.0,
+            "p2_value": 6.0,
+            "pressure_unit": "bar_a",
+            "temperature_value": 220.0,
+            "temperature_unit": "C",
+            "vendor": "fisher_globe_eqpct",
+            "advanced_two_phase": True,
+            "target_dn_mm": 80.0,
+        },
+    )
+    assert steam_res.status_code == 200
+    assert steam_res.json()["two_phase_analysis"]["enabled"] is True
+    assert steam_res.json()["volumetric_flow_m3_h"] > 0
+
+    assert client.post("/api/size/liquid", json=dict(LIQUID, target_dn_mm=-10.0)).status_code == 400
+    assert client.get("/api/catalog-matches", params={"required_cv": "nan"}).status_code == 400
+    assert client.get("/api/catalog-matches", params={"required_cv": 35.0, "design_margin": "inf"}).status_code == 400
+
+    export_res = client.post(
+        "/api/project/export",
+        json={"service": "liquid", "data": {"liquid_flow_m3h": 25.0, "liquid_p1": 8.0, "liquid_p2": 5.0}},
+    )
+    assert export_res.status_code == 200
+    exported = export_res.json()
+    assert exported["project_type"] == "control_valve_sizing"
+
+    import_res = client.post("/api/project/import", json=exported)
+    assert import_res.status_code == 200
+    assert import_res.json()["service"] == "liquid"
+    assert client.post("/api/project/import", json={"bad": True}).status_code == 400
+
+    oversized_body = '{"service": "liquid", "data": "' + ("x" * 1_000_100) + '"}'
+    assert client.post(
+        "/api/project/export",
+        content=oversized_body,
+        headers={"Content-Type": "application/json"},
+    ).status_code == 413
+
+    oversized_import = '{"project_type": "control_valve_sizing", "service": "liquid", "data": {"x": "' + ("y" * 530_000) + '"}}'
+    assert client.post(
+        "/api/project/import",
+        content=oversized_import,
+        headers={"Content-Type": "application/json"},
+    ).status_code == 413
+
+    isa_res = client.post(
+        "/api/report/isa20",
+        json={"service_type": "liquid", "fluid_name": "=cmd", "sizing_result": liquid_data},
+    )
+    assert isa_res.status_code == 200
+    assert "&#x27;=cmd" in isa_res.json()["html"] or "'=cmd" in isa_res.json()["html"]
+    assert client.post("/api/report/isa20", json={"service_type": "liquid"}).status_code == 400
+
+    md_res = client.post(
+        "/api/report/markdown",
+        json={"service": "Liquid", "fluid_summary": liquid_data["fluid"], "sizing_result": liquid_data},
+    )
+    assert md_res.status_code == 200
+    assert "Control Valve Sizing" in md_res.json()["report_markdown"]
+
+    mc_res = client.post(
+        "/api/size/multi-case",
+        json={
+            "service": "liquid",
+            "cases": [
+                {"name": "Min", "flow": 10.0, "p1_bar_a": 8.0, "p2_bar_a": 5.0, "temperature_c": 25.0},
+                {"name": "Max", "flow": 50.0, "p1_bar_a": 8.0, "p2_bar_a": 5.0, "temperature_c": 25.0},
+            ],
+            "base_fluid_data": liquid_data["fluid"],
+            "vendor": "fisher_globe_eqpct",
+            "flow_characteristic": "equal_percentage",
+        },
+    )
+    assert mc_res.status_code == 200
+    assert mc_res.json()["recommended"] is not None
+    assert client.post(
+        "/api/size/multi-case",
+        json={
+            "service": "liquid",
+            "cases": [{"name": "Min", "flow": 10.0, "p1_bar_a": 8.0, "p2_bar_a": 5.0, "temperature_c": 25.0}],
+            "base_fluid_data": liquid_data["fluid"],
+            "pipe_inlet_diameter_mm": -5.0,
+        },
+    ).status_code == 400
+
+    sim_res = client.post("/api/flow-simulation-2d", json={"p1_bar": 8.0, "p2_bar": 5.0, "nx": 40, "ny": 20})
+    assert sim_res.status_code == 200
+    assert "summary" in sim_res.json()
+

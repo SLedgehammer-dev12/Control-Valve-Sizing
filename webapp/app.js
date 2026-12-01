@@ -93,9 +93,6 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
 }
-if (typeof window !== "undefined") {
-  window.escapeHtml = escapeHtml;
-}
 
 function display(value, digits = 3) {
   if (value === null || value === undefined || value === "") return "—";
@@ -396,11 +393,15 @@ async function applyLiquidPreset() {
       if (descEl) descEl.textContent = liqDiag.warning_tr || "";
       const switchBtn = $("liquid-phase-switch-btn");
       if (switchBtn) {
-        switchBtn.onclick = () => switchToService("steam", {
-          p1: numberValue("liquid-p1"),
-          p2: numberValue("liquid-p2"),
-          temperature: numberValue("liquid-temperature"),
-        });
+        switchBtn.onclick = () => {
+          const presUnit = $("liquid-pressure-unit")?.value || "bar_a";
+          const tempUnit = $("liquid-temperature-unit")?.value || "C";
+          switchToService("steam", {
+            p1: _toBarA(numberValue("liquid-p1"), presUnit),
+            p2: _toBarA(numberValue("liquid-p2"), presUnit),
+            temperature: _toCelsius(numberValue("liquid-temperature"), tempUnit),
+          });
+        };
       }
     } else {
       liqAlert.hidden = true;
@@ -577,6 +578,19 @@ function normalizeGasComposition() {
 function switchToService(targetService, options = {}) {
   const tab = $(`tab-${targetService}`);
   if (tab) tab.click();
+  if (SERVICE_UNIT[targetService]) {
+    const presSel = $(SERVICE_UNIT[targetService].pressure);
+    const tempSel = $(SERVICE_UNIT[targetService].temperature);
+    if (presSel) {
+      presSel.value = "bar_a";
+      presSel.dataset.previous = "bar_a";
+    }
+    if (tempSel) {
+      tempSel.value = "C";
+      tempSel.dataset.previous = "C";
+    }
+    updateUnitLabels(targetService);
+  }
   if (targetService === "liquid") {
     if (options.preset) {
       const presetSelect = $("liquid-preset");
@@ -585,16 +599,16 @@ function switchToService(targetService, options = {}) {
         presetSelect.dispatchEvent(new Event("change"));
       }
     }
-    if (options.p1 != null) $("liquid-p1").value = options.p1;
-    if (options.p2 != null) $("liquid-p2").value = options.p2;
-    if (options.temperature != null) $("liquid-temperature").value = options.temperature;
+    if (options.p1 != null) $("liquid-p1").value = formatInput(options.p1);
+    if (options.p2 != null) $("liquid-p2").value = formatInput(options.p2);
+    if (options.temperature != null) $("liquid-temperature").value = formatInput(options.temperature);
     if (options.density != null) $("liquid-density").value = formatInput(options.density);
     if (options.viscosity != null) $("liquid-viscosity").value = formatInput(options.viscosity);
     showToast(`${options.preset || "Sıvı"} proses koşulları aktarıldı.`);
   } else if (targetService === "steam") {
-    if (options.p1 != null) $("steam-p1").value = options.p1;
-    if (options.p2 != null) $("steam-p2").value = options.p2;
-    if (options.temperature != null) $("steam-temperature").value = options.temperature;
+    if (options.p1 != null) $("steam-p1").value = formatInput(options.p1);
+    if (options.p2 != null) $("steam-p2").value = formatInput(options.p2);
+    if (options.temperature != null) $("steam-temperature").value = formatInput(options.temperature);
     showToast("Buhar proses koşulları aktarıldı.");
   }
   updateDeltaPBadges();
@@ -604,7 +618,7 @@ function switchToService(targetService, options = {}) {
 function _toBarA(val, unit) {
   const v = Number(val);
   if (!Number.isFinite(v)) return v;
-  switch (unit) {
+  switch (String(unit || "").toLowerCase()) {
     case "bar_g": return v + 1.01325;
     case "psi_a": return v * 0.0689476;
     case "psi_g": return v * 0.0689476 + 1.01325;
@@ -612,6 +626,7 @@ function _toBarA(val, unit) {
     case "kpa_g": return v / 100.0 + 1.01325;
     case "mpa_a": return v * 10.0;
     case "mpa_g": return v * 10.0 + 1.01325;
+    case "atm_a": return v * 1.01325;
     default: return v;
   }
 }
@@ -701,7 +716,6 @@ async function updateGasProperties() {
       state.gasProps = data;
       box.replaceChildren();
       const phaseDiag = data.phase_diagnostic;
-      const phaseLabel = phaseDiag?.phase_label_tr || data.phase || "ideal gaz/bilinmiyor";
       const rows = [
         ["MW", display(data.average_molecular_weight, 3)],
         ["Z", display(data.z, 5)],
@@ -749,11 +763,13 @@ async function updateGasProperties() {
               switchBtn.textContent = phaseDiag.suggested_action.label || "💧 Sıvı Servisine Aktar";
               switchBtn.onclick = () => {
                 const act = phaseDiag.suggested_action;
+                const presUnit = $("gas-pressure-unit")?.value || "bar_a";
+                const tempUnit = $("gas-temperature-unit")?.value || "C";
                 switchToService(act.target_service || "liquid", {
                   preset: act.preset || "LNG",
-                  p1: numberValue("gas-p1"),
-                  p2: numberValue("gas-p2"),
-                  temperature: numberValue("gas-temperature"),
+                  p1: _toBarA(numberValue("gas-p1"), presUnit),
+                  p2: _toBarA(numberValue("gas-p2"), presUnit),
+                  temperature: _toCelsius(numberValue("gas-temperature"), tempUnit),
                   density: act.density_kg_m3 || data.density_kg_m3,
                   viscosity: data.viscosity_pa_s,
                 });
@@ -1656,7 +1672,7 @@ function renderDiagnostics(data) {
       <div class="split-valve-card">
         <h5>Vana B (Ana Proses Kontrol Vanası)</h5>
         <p>Kontrol Sinyali: %50 - %100 (12 - 20 mA)</p>
-        <p>Boyut: DN${data.valve_dn_mm || 50} (${data.valve_inch || '2"'})</p>
+        <p>Boyut: DN${escapeHtml(data.valve_dn_mm ?? 50)} (${escapeHtml(data.valve_inch ?? '2"')})</p>
         <p>Amaç: Normal proses ve pik tasarım kapasitesi</p>
       </div>
     `;
@@ -2225,7 +2241,12 @@ async function updateFlow2D(data) {
       p2_bar: Number(data.p2 ?? data.p2_bar_a ?? data.fluid?.p2_bar_a) || 5.0,
       pv_bar: Number(data.pv ?? data.vapor_pressure_bar_a ?? data.fluid?.vapor_pressure_bar_a) || 0.023,
       density_kg_m3: Number(data.density ?? data.density_kg_m3 ?? data.fluid?.density_kg_m3) || 998.0,
-      flow_rate_m3_h: Number(data.volumetric_flow_m3_h ?? data.flow_rate_m3_h ?? data.fluid?.flow_m3h) || 25.0,
+      flow_rate_m3_h: Number(
+        data.volumetric_flow_m3_h
+        ?? data.intermediate_values?.Q_actual_m3h
+        ?? data.flow_rate_m3_h
+        ?? data.fluid?.flow_m3h
+      ) || 25.0,
       opening_pct: Number(data.opening_percent) || 70.0,
       fl: Number(data.fl) || 0.90,
       is_choked: Boolean(data.is_choked),
@@ -2373,8 +2394,10 @@ async function onUnitChange(service, kind, select) {
     const newLabel = [...select.options].find((option) => option.value === next)?.textContent || next;
     showToast(`${formatInput(values[0])} ${oldLabel} → ${formatInput(data.values[0])} ${newLabel}`);
     updateUnitLabels(service);
+    updateDeltaPBadges();
     if (service === "liquid" && kind !== "flow") refreshLiquidPresetIfAuto();
     if (service === "gas" && kind !== "flow") updateGasProperties();
+    if (service === "steam" && kind !== "flow") checkSteamPhase();
     scheduleRecalc();
   } catch (error) {
     select.value = previous;
@@ -2663,40 +2686,64 @@ function initTheme() {
   applyTheme(saved);
 }
 
-function exportProject() {
+async function exportProject() {
   const s = state.service;
-  const flowVal = Number($(s === "liquid" ? "liquid-flow" : (s === "gas" ? "gas-flow" : "steam-flow"))?.value) || 0;
-  const p1Val = Number($(s === "liquid" ? "liquid-p1" : (s === "gas" ? "gas-p1" : "steam-p1"))?.value) || 8;
-  const p2Val = Number($(s === "liquid" ? "liquid-p2" : (s === "gas" ? "gas-p2" : "steam-p2"))?.value) || 5;
-
-  const tempVal = Number($(`${s}-temperature`)?.value);
+  const numOr = (id, fallback) => {
+    const v = Number($(id)?.value);
+    return Number.isFinite(v) ? v : fallback;
+  };
+  const flowId = s === "liquid" ? "liquid-flow" : (s === "gas" ? "gas-flow" : "steam-flow");
+  const flowVal = numOr(flowId, 0);
+  const p1Val = numOr(`${s}-p1`, 8);
+  const p2Val = numOr(`${s}-p2`, 5);
+  const tempVal = numOr(`${s}-temperature`, 25);
   const pipeInVal = Number($(`${s}-pipe-in`)?.value);
   const pipeOutVal = Number($(`${s}-pipe-out`)?.value);
+  const flowKey = s === "liquid" ? "liquid_flow_m3h" : (s === "gas" ? "gas_flow_nm3h" : "steam_flow_kgh");
 
   const data = {
-    [`${s}_flow_m3h`]: flowVal,
-    [`${s}_flow_nm3h`]: flowVal,
-    [`${s}_flow_kgh`]: flowVal,
+    [flowKey]: flowVal,
     [`${s}_p1`]: p1Val,
     [`${s}_p2`]: p2Val,
-    [`${s}_temp_c`]: Number.isFinite(tempVal) ? tempVal : 25,
-    [`${s}_pipe_in_mm`]: Number.isFinite(pipeInVal) && pipeInVal > 0 ? pipeInVal : undefined,
-    [`${s}_pipe_out_mm`]: Number.isFinite(pipeOutVal) && pipeOutVal > 0 ? pipeOutVal : undefined,
+    [`${s}_temp_c`]: tempVal,
     [`${s}_flow_unit`]: $(SERVICE_UNIT[s].flow)?.value || "m3h",
     [`${s}_pres_unit`]: $(SERVICE_UNIT[s].pressure)?.value || "bar_a",
     [`${s}_temp_unit`]: $(SERVICE_UNIT[s].temperature)?.value || "C",
-    vendor: $("vendor")?.value || "fisher_globe_eqpct",
-    design_margin_pct: Number($("margin")?.value) || 15,
+    vendor_key: $("vendor")?.value || "fisher_globe_eqpct",
+    design_margin_pct: numOr("margin", 15),
     flow_characteristic: $("characteristic")?.value || "equal_percentage",
   };
+  if (Number.isFinite(pipeInVal) && pipeInVal > 0) data[`${s}_pipe_in_mm`] = pipeInVal;
+  if (Number.isFinite(pipeOutVal) && pipeOutVal > 0) data[`${s}_pipe_out_mm`] = pipeOutVal;
 
-  const project = {
-    project_type: "control_valve_sizing",
-    schema_version: 1,
-    saved_at: new Date().toISOString(),
-    service: s,
-    data,
-  };
+  if (s === "liquid") {
+    data.liquid_preset_label = $("liquid-preset")?.value || "Water";
+    data.liquid_density = numOr("liquid-density", 998.0);
+    data.liquid_pv = numOr("liquid-pv", 0.023);
+    data.liquid_pc = numOr("liquid-pc", 220.64);
+    data.liquid_mu = numOr("liquid-viscosity", 0.00089);
+  } else if (s === "gas") {
+    data.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
+    data.gas_model = $("gas-model")?.value || "auto";
+    data.gas_manual = Boolean($("gas-manual-toggle")?.checked);
+    if (data.gas_manual) {
+      data.gas_mw = numOr("gas-mw", 16.04);
+      data.gas_k = numOr("gas-k", 1.31);
+      data.gas_z = numOr("gas-z", 1.0);
+      data.gas_viscosity = numOr("gas-viscosity", 1.1e-5);
+    } else if (gasCompositionEnabled()) {
+      data.gas_basis = $("gas-composition-basis")?.value || "molar";
+      data.gas_rows = gasCompositionRows();
+    }
+  }
+
+  let project;
+  try {
+    project = await postJson("/api/project/export", { service: s, data });
+  } catch (err) {
+    showError(`Proje dışa aktarılamadı: ${err.message}`);
+    return;
+  }
 
   const blob = new Blob([JSON.stringify(project, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -2712,16 +2759,7 @@ async function handleProjectFile(file) {
   try {
     const text = await file.text();
     const payload = JSON.parse(text);
-    const resp = await fetch("/api/project/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!resp.ok) {
-      const err = await resp.json();
-      throw new Error(err.detail || "Geçersiz proje dosyası.");
-    }
-    const validated = await resp.json();
+    const validated = await postJson("/api/project/import", payload);
     populateFormFromProject(validated);
     showToast("Proje başarıyla yüklendi.");
     await calculate(true);
@@ -2736,7 +2774,11 @@ function populateFormFromProject(payload) {
   const tab = $(`tab-${s}`);
   if (tab) tab.click();
 
-  if (d.vendor && $("vendor")) $("vendor").value = d.vendor;
+  const vendorKey = d.vendor_key ?? d.vendor;
+  if (vendorKey && $("vendor")) {
+    $("vendor").value = vendorKey;
+    updateVendorInfo();
+  }
   if (d.design_margin_pct !== undefined && $("margin")) {
     $("margin").value = String(d.design_margin_pct);
     setRangeLabels();
@@ -2746,14 +2788,60 @@ function populateFormFromProject(payload) {
   const flowVal = d[`${s}_flow_m3h`] ?? d[`${s}_flow_nm3h`] ?? d[`${s}_flow_kgh`] ?? d.flow_value;
   if (flowVal !== undefined && $(`${s}-flow`)) $(`${s}-flow`).value = String(flowVal);
   if (d[`${s}_p1`] !== undefined && $(`${s}-p1`)) $(`${s}-p1`).value = String(d[`${s}_p1`]);
-  if (d[`${s}_p2`] !== undefined && $(`${s}-p2`)) $(`${s}-p2`).value = String(d[`${s}_p2`]);
+  if (d[`${s}_p2`] !== undefined && $(`${s}-p2`)) $(`${s}-p2`).value = String(d[`${s}-p2`]);
   if (d[`${s}_temp_c`] !== undefined && $(`${s}-temperature`)) $(`${s}-temperature`).value = String(d[`${s}_temp_c`]);
   if (d[`${s}_pipe_in_mm`] !== undefined && $(`${s}-pipe-in`)) $(`${s}-pipe-in`).value = String(d[`${s}_pipe_in_mm`]);
   if (d[`${s}_pipe_out_mm`] !== undefined && $(`${s}-pipe-out`)) $(`${s}-pipe-out`).value = String(d[`${s}_pipe_out_mm`]);
 
-  if (d[`${s}_flow_unit`] && $(SERVICE_UNIT[s].flow)) $(SERVICE_UNIT[s].flow).value = d[`${s}_flow_unit`];
-  if (d[`${s}_pres_unit`] && $(SERVICE_UNIT[s].pressure)) $(SERVICE_UNIT[s].pressure).value = d[`${s}_pres_unit`];
-  if (d[`${s}_temp_unit`] && $(SERVICE_UNIT[s].temperature)) $(SERVICE_UNIT[s].temperature).value = d[`${s}_temp_unit`];
+  if (s === "liquid") {
+    if (d.liquid_preset_label && $("liquid-preset")) $("liquid-preset").value = d.liquid_preset_label;
+    const hasCustomProps = d.liquid_density !== undefined || d.liquid_pv !== undefined || d.liquid_pc !== undefined || d.liquid_mu !== undefined;
+    if (d.liquid_density !== undefined && $("liquid-density")) $("liquid-density").value = String(d.liquid_density);
+    if (d.liquid_pv !== undefined && $("liquid-pv")) $("liquid-pv").value = String(d.liquid_pv);
+    if (d.liquid_pc !== undefined && $("liquid-pc")) $("liquid-pc").value = String(d.liquid_pc);
+    if (d.liquid_mu !== undefined && $("liquid-viscosity")) $("liquid-viscosity").value = String(d.liquid_mu);
+    if (hasCustomProps) state.liquidPresetAuto = false;
+  } else if (s === "gas") {
+    if (d.gas_preset && $("gas-preset")) $("gas-preset").value = d.gas_preset;
+    if (d.gas_model && $("gas-model")) $("gas-model").value = d.gas_model;
+    if ($("gas-manual-toggle")) {
+      $("gas-manual-toggle").checked = Boolean(d.gas_manual);
+      toggleManualGasFields();
+    }
+    if (d.gas_manual) {
+      if (d.gas_mw !== undefined && $("gas-mw")) $("gas-mw").value = String(d.gas_mw);
+      if (d.gas_k !== undefined && $("gas-k")) $("gas-k").value = String(d.gas_k);
+      if (d.gas_z !== undefined && $("gas-z")) $("gas-z").value = String(d.gas_z);
+      if (d.gas_viscosity !== undefined && $("gas-viscosity")) $("gas-viscosity").value = String(d.gas_viscosity);
+    } else if (Array.isArray(d.gas_rows) && d.gas_rows.length) {
+      if ($("gas-composition-toggle")) $("gas-composition-toggle").checked = true;
+      if (d.gas_basis && $("gas-composition-basis")) $("gas-composition-basis").value = d.gas_basis;
+      const container = $("gas-composition-rows");
+      if (container) {
+        container.replaceChildren();
+        for (const row of d.gas_rows) {
+          container.append(makeGasCompositionRow(row.component, row.fraction_pct));
+        }
+        refreshGasComponentOptions();
+      }
+      updateGasCompositionVisibility();
+    }
+  }
+
+  for (const [unitKey, elId] of [
+    [`${s}_flow_unit`, SERVICE_UNIT[s].flow],
+    [`${s}_pres_unit`, SERVICE_UNIT[s].pressure],
+    [`${s}_temp_unit`, SERVICE_UNIT[s].temperature],
+  ]) {
+    const sel = $(elId);
+    if (d[unitKey] && sel) {
+      sel.value = d[unitKey];
+      sel.dataset.previous = sel.value;
+    }
+  }
+  updateUnitLabels(s);
+  updateDeltaPBadges();
+  updatePipeRatioPill(s);
 }
 
 async function openIsa20Modal() {
@@ -2763,25 +2851,24 @@ async function openIsa20Modal() {
   }
   try {
     const s = state.service;
-    const resp = await fetch("/api/report/isa20", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tag_number: "FCV-101",
-        service_description: `${SERVICE_LABELS[s]} Kontrol Vanası`,
-        line_number: '3"-PR-100',
-        pid_number: "PID-001",
-        service_type: SERVICE_LABELS[s],
-        fluid_name: $("liquid-preset")?.value || $("gas-preset")?.value || "Buhar",
-        sizing_result: state.pendingResult,
-        vendor_key: $("vendor").value,
-      }),
+    const fluidName = s === "liquid"
+      ? ($("liquid-preset")?.value || "Water")
+      : s === "gas"
+        ? ($("gas-preset")?.value || "Doğal Gaz")
+        : "Buhar";
+    const data = await postJson("/api/report/isa20", {
+      tag_number: "FCV-101",
+      service_description: `${SERVICE_LABELS[s]} Kontrol Vanası`,
+      line_number: '3"-PR-100',
+      pid_number: "PID-001",
+      service_type: s,
+      fluid_name: fluidName,
+      sizing_result: state.pendingResult,
+      vendor_key: $("vendor").value,
     });
-    if (!resp.ok) throw new Error("Rapor üretilemedi.");
-    const data = await resp.json();
     state.activeReport = { type: "isa20", text: data.markdown, filename: "ISA20_Datasheet_FCV101.md" };
     $("modal-report-title").textContent = "ISA Form 20 — Kontrol Vanası Spesifikasyon Sayfası";
-    const safeMd = typeof escapeHtml === "function" ? escapeHtml(data.markdown) : String(data.markdown || "");
+    const safeMd = escapeHtml(data.markdown);
     $("modal-report-content").innerHTML = `<pre>${safeMd}</pre>`;
     $("report-modal").showModal();
   } catch (err) {
@@ -2796,20 +2883,14 @@ async function openMarkdownReportModal() {
   }
   try {
     const s = state.service;
-    const resp = await fetch("/api/report/markdown", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        service: SERVICE_LABELS[s],
-        fluid_summary: state.pendingResult.fluid,
-        sizing_result: state.pendingResult,
-      }),
+    const data = await postJson("/api/report/markdown", {
+      service: SERVICE_LABELS[s],
+      fluid_summary: state.pendingResult.fluid,
+      sizing_result: state.pendingResult,
     });
-    if (!resp.ok) throw new Error("Mühendislik raporu üretilemedi.");
-    const data = await resp.json();
     state.activeReport = { type: "md", text: data.report_markdown, filename: "Control_Valve_Sizing_Report.md" };
     $("modal-report-title").textContent = "Mühendislik Boyutlandırma Raporu (IEC 60534)";
-    const safeMd = typeof escapeHtml === "function" ? escapeHtml(data.report_markdown) : String(data.report_markdown || "");
+    const safeMd = escapeHtml(data.report_markdown);
     $("modal-report-content").innerHTML = `<pre>${safeMd}</pre>`;
     $("report-modal").showModal();
   } catch (err) {
@@ -2825,6 +2906,8 @@ async function evaluateMultiCase() {
     return;
   }
   const s = state.service;
+  const flowUnit = $(SERVICE_UNIT[s].flow)?.value || (s === "liquid" ? "m3h" : (s === "gas" ? "nm3h" : "kgh"));
+  const targetFlowUnit = s === "liquid" ? "m3h" : (s === "gas" ? "nm3h" : "kgh");
   const presUnit = $(SERVICE_UNIT[s].pressure)?.value || "bar_a";
   const tempUnit = $(SERVICE_UNIT[s].temperature)?.value || "C";
   const normFlow = Number($(s === "liquid" ? "liquid-flow" : (s === "gas" ? "gas-flow" : "steam-flow"))?.value) || 25;
@@ -2837,36 +2920,57 @@ async function evaluateMultiCase() {
   const maxP1 = $("mc-max-p1")?.value ? _toBarA(Number($("mc-max-p1").value), presUnit) : normP1;
   const maxP2 = $("mc-max-p2")?.value ? _toBarA(Number($("mc-max-p2").value), presUnit) : normP2;
 
-  const cases = [
-    { name: "Min", flow: minFlow, p1_bar_a: minP1, p2_bar_a: minP2, temperature_c: normTemp },
-    { name: "Normal", flow: normFlow, p1_bar_a: normP1, p2_bar_a: normP2, temperature_c: normTemp },
-    { name: "Maksimum", flow: maxFlow, p1_bar_a: maxP1, p2_bar_a: maxP2, temperature_c: normTemp },
-  ];
-
   try {
-    const baseFluid = (state.pendingResult && state.pendingResult.fluid) || {
-      density_kg_m3: 998,
-      vapor_pressure_bar_a: 0.023,
-      critical_pressure_bar_a: 220.64,
-      viscosity_pa_s: 0.00089,
-      fl: 0.9,
-    };
-    const resp = await fetch("/api/size/multi-case", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        service: s,
-        cases,
-        base_fluid_data: baseFluid,
-        vendor: $("vendor")?.value || "fisher_globe_eqpct",
-        flow_characteristic: $("characteristic")?.value || "equal_percentage",
-      }),
-    });
-    if (!resp.ok) {
-      const err = await resp.json();
-      throw new Error(err.detail || "Çoklu durum hesabı başarısız.");
+    let convFlows = [minFlow, normFlow, maxFlow];
+    if (flowUnit !== targetFlowUnit) {
+      const convCtx = {};
+      if (s === "liquid") {
+        convCtx.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
+      } else if (s === "gas" && (["m3h", "kgh"].includes(flowUnit) || ["m3h", "kgh"].includes(targetFlowUnit))) {
+        convCtx.pressure_bar_a = normP1;
+        convCtx.temperature_c = normTemp;
+        convCtx.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
+        convCtx.gas_model = $("gas-model")?.value || "auto";
+        if ($("gas-manual-toggle")?.checked) {
+          convCtx.molecular_weight = Number($("gas-mw")?.value) || 16.04;
+          convCtx.specific_heat_ratio = Number($("gas-k")?.value) || 1.3;
+          convCtx.z = Number($("gas-z")?.value) || 1.0;
+          convCtx.viscosity_pa_s = Number($("gas-viscosity")?.value) || 1.1e-5;
+        }
+      }
+      const convData = await convertValues(`${s}_flow`, convFlows, flowUnit, targetFlowUnit, convCtx);
+      convFlows = convData.values;
     }
-    const data = await resp.json();
+
+    const cases = [
+      { name: "Min", flow: convFlows[0], p1_bar_a: minP1, p2_bar_a: minP2, temperature_c: normTemp },
+      { name: "Normal", flow: convFlows[1], p1_bar_a: normP1, p2_bar_a: normP2, temperature_c: normTemp },
+      { name: "Maksimum", flow: convFlows[2], p1_bar_a: maxP1, p2_bar_a: maxP2, temperature_c: normTemp },
+    ];
+
+    const pendingFluid = state.pendingResult?.fluid || {};
+    const pendingVendor = state.pendingResult?.vendor || findVendor($("vendor")?.value) || {};
+    const baseFluid = {
+      ...pendingFluid,
+      molecular_weight: pendingFluid.molecular_weight ?? pendingFluid.average_molecular_weight,
+      fl: pendingFluid.fl ?? pendingVendor.FL ?? pendingVendor.fl ?? 0.9,
+      xt: pendingFluid.xt ?? pendingVendor.xT ?? pendingVendor.xt ?? 0.7,
+      fd: pendingFluid.fd ?? pendingVendor.Fd ?? pendingVendor.fd ?? 1.0,
+    };
+    if (s === "liquid" && baseFluid.density_kg_m3 == null) {
+      baseFluid.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
+      baseFluid.vapor_pressure_bar_a = Number($("liquid-pv")?.value) || 0.023;
+      baseFluid.critical_pressure_bar_a = Number($("liquid-pc")?.value) || 220.64;
+      baseFluid.viscosity_pa_s = Number($("liquid-viscosity")?.value) || 0.00089;
+    }
+
+    const data = await postJson("/api/size/multi-case", {
+      service: s,
+      cases,
+      base_fluid_data: baseFluid,
+      vendor: $("vendor")?.value || "fisher_globe_eqpct",
+      flow_characteristic: $("characteristic")?.value || "equal_percentage",
+    });
     renderMultiCaseResults(data);
   } catch (err) {
     showError(`Çoklu durum analizi hatası: ${err.message}`);
@@ -2962,21 +3066,32 @@ function setupUnitConverter() {
       return;
     }
     try {
-      const resp = await fetch("/api/convert", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kind: kindSelect.value,
-          values: [val],
-          from_unit: fromSelect.value,
-          to_unit: toSelect.value,
-        }),
-      });
-      if (resp.ok) {
-        const d = await resp.json();
-        resultDisplay.textContent = `${display(d.values[0], 4)} ${toSelect.selectedOptions[0]?.textContent || ''}`;
+      const kind = kindSelect.value;
+      const body = {
+        kind,
+        values: [val],
+        from_unit: fromSelect.value,
+        to_unit: toSelect.value,
+      };
+      if (kind === "liquid_flow") {
+        body.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
+      } else if (kind === "gas_flow") {
+        const p1Val = Number($("gas-p1")?.value);
+        const tVal = Number($("gas-temperature")?.value);
+        body.pressure_bar_a = Number.isFinite(p1Val)
+          ? _toBarA(p1Val, $("gas-pressure-unit")?.value || "bar_a")
+          : 1.01325;
+        body.temperature_c = Number.isFinite(tVal)
+          ? _toCelsius(tVal, $("gas-temperature-unit")?.value || "C")
+          : 20.0;
+        body.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
+        body.gas_model = $("gas-model")?.value || "auto";
       }
-    } catch (_) {}
+      const d = await postJson("/api/convert", body);
+      resultDisplay.textContent = `${display(d.values[0], 4)} ${toSelect.selectedOptions[0]?.textContent || ""}`;
+    } catch (err) {
+      resultDisplay.textContent = `Hata: ${err.message}`;
+    }
   };
 
   if (kindSelect) kindSelect.addEventListener("change", updateConvUnits);
@@ -3085,8 +3200,9 @@ function updateDeltaPBadges() {
     if (service === "liquid" && warn && warn.hidden) {
       const pvEl = $("liquid-pv");
       const pv = Number(pvEl?.value);
-      if (Number.isFinite(pv) && Number.isFinite(p2) && p2 <= pv) {
-        warn.textContent = `⚠️ P2 (${p2.toFixed(2)}) ≤ Pv (${pv.toFixed(2)}): Flashing riski!`;
+      const p2Bar = _toBarA(p2, unitSel?.value || "bar_a");
+      if (Number.isFinite(pv) && Number.isFinite(p2Bar) && p2Bar <= pv) {
+        warn.textContent = `⚠️ P2 (${p2Bar.toFixed(2)} bar(a)) ≤ Pv (${pv.toFixed(2)} bar(a)): Flashing riski!`;
         warn.hidden = false;
       }
     }
@@ -3167,18 +3283,18 @@ function setupStickyResultsBar() {
   const resultsCard = $("results");
   if (!stickyBar || !resultsCard) return;
 
-  window.addEventListener("scroll", () => {
+  const updateStickyVisibility = () => {
     if (resultsCard.hidden) {
+      stickyBar.hidden = true;
       stickyBar.classList.remove("visible");
       return;
     }
     const rect = resultsCard.getBoundingClientRect();
-    if (rect.top < -80 && rect.bottom > 150) {
-      stickyBar.classList.add("visible");
-    } else {
-      stickyBar.classList.remove("visible");
-    }
-  }, { passive: true });
+    const show = rect.top < -80 && rect.bottom > 150;
+    stickyBar.hidden = !show;
+    stickyBar.classList.toggle("visible", show);
+  };
+  window.addEventListener("scroll", updateStickyVisibility, { passive: true });
 
   stickyBar.addEventListener("click", (evt) => {
     const btn = evt.target.closest(".sticky-btn");
@@ -3255,13 +3371,16 @@ async function init() {
   $("btn-project-load")?.addEventListener("click", () => $("project-file-input")?.click());
   $("project-file-input")?.addEventListener("change", (e) => {
     if (e.target.files && e.target.files[0]) handleProjectFile(e.target.files[0]);
+    e.target.value = "";
   });
   $("btn-isa20-report")?.addEventListener("click", openIsa20Modal);
   $("btn-md-report")?.addEventListener("click", openMarkdownReportModal);
   $("modal-report-close")?.addEventListener("click", () => $("report-modal")?.close());
   $("btn-copy-report")?.addEventListener("click", () => {
     if (state.activeReport?.text) {
-      navigator.clipboard.writeText(state.activeReport.text).then(() => showToast("Rapor panoya kopyalandı."));
+      navigator.clipboard?.writeText(state.activeReport.text)
+        .then(() => showToast("Rapor panoya kopyalandı."))
+        .catch(() => showToast("Panoya kopyalama başarısız oldu."));
     }
   });
   $("btn-download-report")?.addEventListener("click", () => {

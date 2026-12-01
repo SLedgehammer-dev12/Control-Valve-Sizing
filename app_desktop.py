@@ -105,7 +105,7 @@ def _service_key(value: object) -> str:
 
 
 def _absolute_pressure_unit(unit: str) -> str:
-    return {"bar_g": "bar_a", "psi_g": "psi_a"}.get(unit, unit)
+    return {"bar_g": "bar_a", "psi_g": "psi_a", "kPa_g": "kPa_a", "MPa_g": "MPa_a"}.get(unit, unit)
 
 
 class _UnitVar(tk.StringVar):
@@ -188,6 +188,7 @@ class ValveSizingApp:
         self._field_labels: dict[str, ttk.Label] = {}
         self._field_family: dict[str, str] = {}
         self._result_history: list[dict[str, Any]] = []
+        self._last_gas_summary: Any = None
 
         # Display variables
         self.z_calculated_display = tk.StringVar(value="--")
@@ -202,6 +203,8 @@ class ValveSizingApp:
 
         self._build_menu()
         self._build_ui()
+        self.vendor_key.trace_add("write", self._on_vendor_change)
+        self._sync_vendor_coefficients()
         self._toggle_service()
         self._update_gas_properties()
         self._refresh_unit_labels()
@@ -925,6 +928,7 @@ class ValveSizingApp:
                 temperature_c,
                 self._gas_model_key(),
             )
+            self._last_gas_summary = summary
             z_value = summary.z if summary.z is not None else 1.0
             self._gas_z_value = z_value
             k_value = summary.specific_heat_ratio if summary.specific_heat_ratio is not None else 1.30
@@ -961,9 +965,21 @@ class ValveSizingApp:
 
     def _update_gas_properties(self) -> None:
         """Refresh calculated gas properties from selected preset and current conditions."""
-        z_factor, k_value, mu_value = self._calculate_gas_properties()
-        if z_factor == 1.0 and self.z_calculated_display.get() == "ERROR":
-            return
+        self._calculate_gas_properties()
+
+    def _sync_vendor_coefficients(self) -> None:
+        """Sync hydraulic/aerodynamic coefficients to the selected vendor catalog."""
+        vendor = get_vendor_definition(self.vendor_key.get())
+        if vendor.fl is not None:
+            self.inputs["liquid_fl"].set(float(vendor.fl))
+        if vendor.fd is not None:
+            self.inputs["liquid_fd"].set(float(vendor.fd))
+        if vendor.xt is not None:
+            self.inputs["gas_xt"].set(float(vendor.xt))
+
+    def _on_vendor_change(self, *_args) -> None:
+        self._sync_vendor_coefficients()
+        self._on_live_change()
 
     def _on_service_slider(self, value: str) -> None:
         if self._syncing_service or not hasattr(self, "notebook"):
@@ -1084,21 +1100,14 @@ class ValveSizingApp:
                 self.inputs["liquid_pv"].set(pressure_from_bar_a(props["vapor_pressure_bar_a"], unit))
                 self.inputs["liquid_pc"].set(pressure_from_bar_a(props["critical_pressure_bar_a"], unit))
                 self.inputs["liquid_mu"].set(props["viscosity_pa_s"])
-            except Exception:
-                pass  # Keep current values on error
+            except Exception as exc:
+                logger.warning("CoolProp pure fluid lookup failed for %s: %s", label, exc)
+                if hasattr(self, "result_box"):
+                    self.result_box.delete("1.0", tk.END)
+                    self.result_box.insert("1.0", f"Akiskan ozellikleri alinamadi ({label}): {exc}")
 
     def _vendor_meta_for_service(self, vendor, service: str) -> dict:
-        base = {"vendor": vendor.vendor, "family": vendor.family, "style": vendor.style}
-        if service == "steam":
-            base["xT"] = vendor.xt
-        else:
-            base["FL"] = vendor.fl
-            base["Fd"] = vendor.fd
-            if service == "gas":
-                base["xT"] = vendor.xt
-        base["pressure_class"] = vendor.pressure_class
-        base["leakage_class"] = vendor.leakage_class
-        return base
+        return vendor.to_meta(service=service)
 
     def _calc_liquid(self, vendor):
         pressures = self._liquid_pressures_bar_a()
@@ -1147,7 +1156,9 @@ class ValveSizingApp:
         p1 = pressure_to_bar_a(self.inputs["gas_p1"].get(), self.gas_pres_unit.get())
         p2 = pressure_to_bar_a(self.inputs["gas_p2"].get(), self.gas_pres_unit.get())
         temp_c = temperature_to_c(self.inputs["gas_temp_c"].get(), self.gas_temp_unit.get())
-        summary = evaluate_gas_mixture(self._gas_composition_rows(), "molar", p1, temp_c, self._gas_model_key())
+        summary = getattr(self, "_last_gas_summary", None)
+        if summary is None:
+            summary = evaluate_gas_mixture(self._gas_composition_rows(), "molar", p1, temp_c, self._gas_model_key())
         if summary.phase in ("liquid", "supercritical_liquid", "two_phase"):
             phase_name = "sıvı (LNG / yoğuşmuş)" if summary.phase != "two_phase" else "iki-fazlı"
             raise ValueError(
@@ -1200,12 +1211,19 @@ class ValveSizingApp:
             from fluid_properties import evaluate_steam_state
 
             steam_eval = evaluate_steam_state(p1, temp_c)
+            if steam_eval.get("is_wet"):
+                self.steam_status_text.set(f"{steam_eval['phase_label']} (Tsat={steam_eval['t_sat_c']:.1f} \u00b0C)")
+                raise ValueError(
+                    "Islak/iki fazli buhar icin sivi-buhar iki fazli model kullanilmalidir; kizgin veya doymus buhar girin."
+                )
             props = get_pure_fluid_state("Water", p1, temp_c)
             gamma = props["specific_heat_ratio"]
             z_value = props["z"]
             self.steam_k_display.set(f"{gamma:.5f}")
             self.steam_z_display.set(f"{z_value:.5f}")
             self.steam_status_text.set(f"{steam_eval['phase_label']} (Tsat={steam_eval['t_sat_c']:.1f} \u00b0C)")
+        except ValueError:
+            raise
         except Exception as exc:
             gamma = 1.30
             z_value = 1.0
@@ -1252,6 +1270,9 @@ class ValveSizingApp:
                 messagebox.showerror("Hata", f"Bilinmeyen servis tipi: {svc}")
             return
         except Exception as exc:
+            if hasattr(self, "result_box"):
+                self.result_box.delete("1.0", tk.END)
+                self.result_box.insert("1.0", f"Hesaplama hatasi / gecersiz girdi:\n{exc}")
             if show_errors:
                 messagebox.showerror("Hata", str(exc))
             return

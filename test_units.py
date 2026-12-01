@@ -455,3 +455,18 @@ def test_gauge_pressure_known_values():
     assert convert_unit("pressure", -0.5, "bar_g", "psi_g") == pytest.approx(-7.2518869, rel=1e-6)
     assert convert_unit("pressure", -0.5, "bar_g", "bar_a") == pytest.approx(0.51325, rel=1e-6)
     assert convert_unit("pressure", 1.0, "bar_g", "bar_a") == pytest.approx(2.01325, rel=1e-6)
+
+
+def test_delta_pressure_conversions():
+    from units import delta_pressure_from_bar, delta_pressure_to_bar
+
+    assert delta_pressure_to_bar(10.0, "bar_g") == pytest.approx(10.0)
+    assert delta_pressure_to_bar(100.0, "kPa_a") == pytest.approx(1.0)
+    assert delta_pressure_to_bar(1.0, "MPa_g") == pytest.approx(10.0)
+    assert delta_pressure_to_bar(14.50377, "psi_a") == pytest.approx(1.0, rel=1e-4)
+    assert delta_pressure_from_bar(2.0, "kPa_a") == pytest.approx(200.0)
+    assert delta_pressure_from_bar(2.0, "MPa_a") == pytest.approx(0.2)
+    with pytest.raises(ValueError, match="Bilinmeyen basinc farki birimi"):
+        delta_pressure_to_bar(1.0, "invalid")
+    with pytest.raises(ValueError, match="Bilinmeyen basinc farki birimi"):
+        delta_pressure_from_bar(1.0, "invalid")

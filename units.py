@@ -280,18 +280,17 @@ def gas_flow_to_nm3h(
     if unit == "mmscfd":
         return float(value) * 1e6 / 24.0 / NM3H_TO_SCFH
     if unit == "m3h":
-        p_bar = pressure_bar_a if pressure_bar_a is not None else 1.0
-        t_c = temperature_c if temperature_c is not None else 15.0
-        t_k = t_c + 273.15
-        return float(value) * (p_bar / NORMAL_P_BAR) * (NORMAL_T_K / t_k) / z
+        assert pressure_bar_a is not None
+        assert temperature_c is not None
+        t_k = float(temperature_c) + 273.15
+        return float(value) * (float(pressure_bar_a) / NORMAL_P_BAR) * (NORMAL_T_K / t_k) / z
     if unit == "kgh":
-        if not density_kg_m3 or density_kg_m3 <= 0:
-            raise ValueError("kgh birimi icin gaz yogunlugu gereklidir.")
-        p_bar = pressure_bar_a if pressure_bar_a is not None else 1.0
-        t_c = temperature_c if temperature_c is not None else 15.0
-        t_k = t_c + 273.15
+        assert density_kg_m3 is not None
+        assert pressure_bar_a is not None
+        assert temperature_c is not None
+        t_k = float(temperature_c) + 273.15
         actual_m3h = float(value) / density_kg_m3
-        return actual_m3h * (p_bar / NORMAL_P_BAR) * (NORMAL_T_K / t_k) / z
+        return actual_m3h * (float(pressure_bar_a) / NORMAL_P_BAR) * (NORMAL_T_K / t_k) / z
     raise ValueError(f"Bilinmeyen gaz debi birimi: {unit}")
 
 
@@ -323,13 +322,12 @@ def gas_flow_from_nm3h(
     if unit == "mmscfd":
         return float(value_nm3h) * NM3H_TO_SCFH * 24.0 / 1e6
     if unit == "m3h":
-        p_bar = pressure_bar_a if pressure_bar_a is not None else 1.0
-        t_c = temperature_c if temperature_c is not None else 15.0
-        t_k = t_c + 273.15
-        return float(value_nm3h) * (NORMAL_P_BAR / p_bar) * (t_k / NORMAL_T_K) * z
+        assert pressure_bar_a is not None
+        assert temperature_c is not None
+        t_k = float(temperature_c) + 273.15
+        return float(value_nm3h) * (NORMAL_P_BAR / float(pressure_bar_a)) * (t_k / NORMAL_T_K) * z
     if unit == "kgh":
-        if not density_kg_m3 or density_kg_m3 <= 0:
-            raise ValueError("kgh birimi icin gaz yogunlugu gereklidir.")
+        assert density_kg_m3 is not None
         actual_m3h = gas_flow_from_nm3h(
             value_nm3h, "m3h", pressure_bar_a, temperature_c, z, density_kg_m3
         )
