@@ -1,4 +1,4 @@
-# Control Valve Sizing v3.5.2
+# Control Valve Sizing v3.5.3
 
 IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
@@ -6,32 +6,18 @@ IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
 ## Bu sürümde yeni
 
-### Çok Bileşenli Hidrokarbon Karışımlarında Peng-Robinson VLE Flaş Yoğuşma Modeli
-- **Wilson Başlangıç Tahmini & Rachford-Rice Çözücüsü**:
-  - Doğal gaz ve çok bileşenli hidrokarbon karışımlarının genleşme veya kriyojenik soğuma altında yoğuşma fraksiyonunu gerçeğe en yakın şekilde belirlemek üzere Peng-Robinson Kübik Durum Denklemi (PR-EOS) tabanlı $P$-$T$ flaş algoritması eklendi.
-  - Kritik sıcaklık ($T_c$), kritik basınç ($P_c$) ve asentrik faktör ($\omega$) parametreleri kullanılarak Wilson K-faktörü başlangıç tahmini oluşturulur ve Rachford-Rice denklemi çözülerek buhar fazı mol kesri ($\beta$) ile sıvılaşma fraksiyonu tam olarak belirlenir.
-  - Çözülen denge kökleri üzerinden yoğuşan sıvının gerçek yoğunluğu (ör. -150 °C / 6 bar(a) koşullarında doğal gaz yoğuşmasıyla ~423 kg/m³ LNG yoğunluğu) hesaplanır.
+### Mühendislik & Termodinamik Doğruluk Düzeltmeleri
+- **Kavitasyon & Flashing Sınıflandırması**: `two_phase.cavitation_severity()` eşikleri ISA-RP75.23 ile hizalandı; `trim_guidance.evaluate_cavitation_severity()` içinde `P2 <= Pv` flashing kontrolü eklenerek flashing servislerine yanlışlıkla çok kademeli anti-kavitasyon trim önerilmesi engellendi.
+- **Termodinamik & Buhar Motoru**: `thermo.Chemical.Cp` 1000× birim şişirme hatası giderildi; `get_gas_saturation_info()` için kütle→mol kesri dönüşümü ve baskın bileşen seçimi eklendi; `size_steam_valve()` içinde `fp` ölçeklemesi, doymuş buhar (`Q=1.0`) ve alt-soğutulmuş/ıslak buhar uyarısı eklendi.
+- **Aktüatör, Multi-Case & PSV Güvenliği**: `select_actuator` güvenlik marjı `min(open, close)` itkisine göre düzeltildi ve `DA-350` stroku `80 mm`'ye çıkarıldı; `size_multicase` tüm çalışma durumlarında taşma kontrolüne geçirildi.
 
-### Dinamik Değerlendirme & Gelişmiş İki Fazlı Akış (HEM) Kararlılığı
-- **Dinamik Hesaplama Takılmalarının Giderilmesi**:
-  - Web UI'da kullanıcı veri girerken arayüzün takılmasını veya sunucunun HTTP 400/500 hatası döndürmesini önleyen koruyucu sınırlar getirildi.
-  - Gaz akışında yoğuşma meydana geldiğinde (`advanced_two_phase: true`) boyutlandırma doğrudan yoğuşan sıvı faz üzerinden Homojen Denge Modeli (HEM) analizleriyle kesintisiz yürütülür.
-  - Kaynayan/flaş eden sıvılarda giriş basıncının efektif buhar basıncından düşük kaldığı ekstrem durumlarda vana iterasyon kilitlenmesi engellendi.
-
-### İnteraktif Mühendislik Parametre Bilgi Modalı (Info Dialog)
-- **Teknik Detaylar ve Ara Değerler İçin Zengin Açıklamalar**:
-  - Kullanıcı arayüzünde Ara Değerler tablosundaki info butonlarına veya tablo başlıklarına tıklandığında açılan interaktif modal diyaloğu eklendi (`<dialog id="info-modal">`).
-  - Her bir mühendislik parametresi için Türkçe tanım, standart sembol, IEC/ISA mühendislik formülü, birim ve pratik mühendislik yorumu sunuldu.
-  - Klavye erişilebilirliği (ESC ile kapatma, Enter/Boşluk ile açma) ve modern cam (glassmorphic) kart tasarımı sağlandı.
-
-### Kullanıcı Arayüzü & Boru Çapı Netliği
-- **Net İç Çap Vurgusu**:
-  - Boru giriş ve çıkış çapı alan etiketleri kullanıcıların nominal çap (NPS/DN) yerine gerçek iç çapı girmelerini netleştirmek adına **"Hat giriş iç çapı D1 [mm]"** ve **"Hat çıkış iç çapı D2 [mm]"** olarak güncellendi.
-- **İşletme & Proses Koşulları Tek Satır Düzeni**:
-  - İşletme & Proses Koşulları bölümündeki giriş alanları (Debi, Sıcaklık, Giriş Basıncı P1, ΔP Rozeti, Çıkış Basıncı P2) masaüstü ekranlarda tek bir yatay satırda yan yana dizildi; mobil ve dar ekranlar için esnek grid korundu.
+### Tarayıcı Web UI, Masaüstü ve API Güvenlik Sertleştirmesi
+- **Web UI (`webapp/`)**: `kPa_a`/`MPa_a`/`atm_a` basınç dönüşümleri, ΔP rozeti ve buhar faz kontrolü birim değişimlerine senkronize edildi; 2B CFD simülasyonunda gaz/buhar gerçek hacimsel debisi, ISA-20 akışkan/servis alanları, çoklu-durum debi dönüşümleri, proje kaydet/aç şeması, yapışkan sonuç çubuğu ve CSP uyumu düzeltildi.
+- **Masaüstü & Streamlit**: `app_desktop.py` üretici değişiminde `FL`/`Fd`/`xT` katsayılarını otomatik günceller; `app_web.py` 3B marj yüzeyi ölçeği ve faz kontrolleri API ile hizalandı.
+- **API & Çekirdek Korumaları**: `NaN`/`Inf`/`P<=0` sınır doğrulamaları, 1 MB chunked gövde ve 512 KB proje içe aktarma boyut limitleri, ISA-20 HTML/Excel formül enjeksiyon koruması eklendi.
 
 ### Test ve Doğrulama
-- **Pytest**: 765/765 test %100 başarılı (E2E Web UI test paketi ve Peng-Robinson VLE testleri dahil).
+- **Pytest**: 786/786 test %100 başarılı (**%94.20** toplam kapsama) + JavaScript birim testleri (`node --test`).
 - **Bağımsız IEC Doğrulama (`verify_scenarios.py`)**: 12/12 senaryo %100 başarılı.
 - **Endüstriyel Tesis Doğrulama (`verify_50_scenarios.py`)**: 52/52 senaryo %100 başarılı.
 

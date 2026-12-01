@@ -2,6 +2,15 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.5.3] - 2026-12-02
+
+### Fixed
+- **Engineering & Thermodynamic Accuracy**: Aligned `two_phase.cavitation_severity()` thresholds with ISA-RP75.23, added `P2 <= Pv` flashing detection in `trim_guidance.evaluate_cavitation_severity()`, removed 1000× `thermo.Chemical.Cp` unit inflation, fixed mass-to-mole conversion & dominant component selection in `get_gas_saturation_info()`, fixed `size_steam_valve` `fp` scaling & saturation/subcooled handling, fixed `select_actuator` safety margin (`min(open, close)`) & `DA-350` 80 mm stroke, and fixed `multi_case` intermediate overflow checks.
+- **Core & API Boundary Security**: Added `math.isfinite` & `P1/P2 > 0` guards in `valve_sizing.py`, streaming 1 MB chunked-body limit & 512 KB project-import size cap in `api.py`, `NaN`/`Inf` rejection on `/api/catalog-matches` and report/multi-case schemas, spreadsheet formula-injection escaping in `datasheet_isa20.py`, and fixed `mypy` errors.
+- **Browser Web UI (`webapp/`)**: Fixed `_toBarA` unit key casing (`kPa_a`, `MPa_a`, `atm_a`), ΔP badge & Steam phase updates on unit change, flashing badge pressure conversion, gas/steam volumetric flow for 2D CFD, ISA-20 `service_type` & `fluid_name`, multi-case flow conversion, project export/import schema & `dataset.previous`, sticky results bar visibility, CSP inline-style compliance, and idle 2D `requestAnimationFrame` pausing.
+- **Desktop & Streamlit Consistency**: Synced `vendor_key` coefficients (`FL`/`Fd`/`xT`) and wet-steam rejection in `app_desktop.py`; fixed Streamlit 3D margin scale (`margin_val * 100`), liquid-only 3D surface, and unknown `vendor_key` fallback in `app_web.py`; deduplicated shared helpers across `vendor_catalog.py`, `reporting.py`, and `api.py`.
+- **Tests & CI**: Expanded test suite to 786 passing tests (94.20% coverage), deduplicated 64 double-run verification scenarios, added `webapp/test_units_js.mjs` (`node --test`), and fixed `pyproject.toml` packaging metadata.
+
 ## [3.5.2] - 2026-10-26
 
 ### Added
