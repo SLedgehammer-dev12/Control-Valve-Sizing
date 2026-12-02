@@ -529,7 +529,8 @@ def test_streamlit_gas_model_selector_present():
     at.run()
     _switch_service(at, "Gaz")
     model = next(sb for sb in at.selectbox if "Gaz modeli" in (sb.label or ""))
-    assert model.value == "real"
+    assert model.value == "auto"
+    assert "Peng-Robinson (PR-EOS)" in model.options and "Soave-Redlich-Kwong (SRK-EOS)" in model.options
     model.set_value("ideal")
     at.run()
     assert not at.exception

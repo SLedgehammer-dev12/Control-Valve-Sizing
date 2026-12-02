@@ -394,6 +394,8 @@ def test_webapp_custom_composition_contract() -> None:
     assert "canonicalGasComponent" in js
     assert "gas_component_aliases" in js
     assert 'id="gas-model"' in html
+    for opt in ('value="real"', 'value="pr"', 'value="srk"', 'value="auto"', 'value="ideal"'):
+        assert opt in html
     assert 'gas_model: $("gas-model").value' in js
 
 
@@ -424,6 +426,27 @@ def test_gas_model_option_real_and_ideal() -> None:
     )
     assert unsupported.status_code == 400
     assert "Gercek gaz" in unsupported.json()["detail"]
+
+    for preset_name in ("Sentez Gazi (Syngas)", "H2-NG %50 (blend)"):
+        pr_res = client.post(
+            "/api/gas-properties",
+            json={"gas_preset": preset_name, "pressure_value": 10.0, "temperature_value": 20.0, "gas_model": "pr"},
+        )
+        assert pr_res.status_code == 200
+        assert pr_res.json()["model_used"] == "pr"
+        srk_res = client.post(
+            "/api/gas-properties",
+            json={"gas_preset": preset_name, "pressure_value": 10.0, "temperature_value": 20.0, "gas_model": "srk"},
+        )
+        assert srk_res.status_code == 200
+        assert srk_res.json()["model_used"] == "srk"
+
+    auto_syngas = client.post(
+        "/api/gas-properties",
+        json={"gas_preset": "Sentez Gazi (Syngas)", "pressure_value": 10.0, "temperature_value": 20.0, "gas_model": "auto"},
+    ).json()
+    assert auto_syngas["model_used"] == "pr"
+    assert auto_syngas["fallback_used"] is False
 
 
 def test_custom_gas_composition_accepts_common_aliases() -> None:

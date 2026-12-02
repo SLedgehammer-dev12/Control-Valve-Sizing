@@ -445,7 +445,11 @@ def _pack_gas_summary(
         "fallback_used": summary.fallback_used,
         "model_used": summary.model_used,
         "property_warning": (
-            "CoolProp HEOS kullanılamadı; ideal gaz varsayımları kullanıldı."
+            (
+                "İdeal gaz modeli (Z=1) seçildi."
+                if gas_model.strip().lower() == "ideal"
+                else "Gerçek gaz EOS kullanılamadı; bileşime göre ideal gaz modeli kullanıldı."
+            )
             if summary.fallback_used
             else None
         ),
@@ -769,6 +773,7 @@ def _evaluate_two_phase_gas(
     gas_preset: str,
     fluid: dict[str, Any],
     composition: list[dict[str, Any]] | None = None,
+    gas_model: str = "auto",
 ) -> dict[str, Any]:
     sg = float(fluid.get("specific_gravity") or ((fluid.get("average_molecular_weight") or 17.38) / 28.9647))
     jt = calc_joule_thomson_drop(
@@ -777,8 +782,9 @@ def _evaluate_two_phase_gas(
         p2_bar_a=p2_bar,
         t1_c=temperature_c,
         specific_gravity=sg,
+        gas_model=gas_model,
     )
-    sat_info = get_gas_saturation_info(gas_preset, p2_bar, composition=composition)
+    sat_info = get_gas_saturation_info(gas_preset, p2_bar, composition=composition, gas_model=gas_model)
     t_sat = (sat_info.get("t_sat_c") or sat_info.get("t_dew_c")) if sat_info else None
 
     flash_target: list[dict[str, Any]] | str = composition if composition is not None else (gas_preset or "Doğal Gaz")
@@ -1323,6 +1329,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             gas_preset=request.gas_preset,
             fluid=fluid,
             composition=composition_rows,
+            gas_model=request.gas_model,
         )
         return _response(
             result, fluid, vendor_meta, characteristic, authority,
@@ -1372,6 +1379,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             gas_preset=request.gas_preset,
             fluid=fluid,
             composition=composition_rows,
+            gas_model=request.gas_model,
         )
     return _response(
         result, fluid, vendor_meta, characteristic, authority,

@@ -738,12 +738,19 @@ async function updateGasProperties() {
       }
       const mode = document.createElement("div");
       mode.className = "hint";
+      const modelLabels = {
+        heos: "HEOS (ISO 20765-2)",
+        pr: "Peng-Robinson (PR)",
+        srk: "Soave-Redlich-Kwong (SRK)",
+        manual: "Manuel",
+        ideal: "İdeal gaz",
+      };
+      const modelLabel = modelLabels[data.model_used] || "İdeal gaz";
       if (data.mode === "composition") {
         mode.textContent = data.normalized
-          ? `Girdi %${display(data.input_total_percent, 2)} → normalize edildi. ${data.mixture_string || ""}`
-          : (data.property_warning || `Kompozisyon: ${data.mixture_string || ""}`);
+          ? `Girdi %${display(data.input_total_percent, 2)} → normalize edildi (${modelLabel}). ${data.mixture_string || ""}`
+          : (data.property_warning || `${modelLabel} · Kompozisyon: ${data.mixture_string || ""}`);
       } else {
-        const modelLabel = data.model_used === "heos" ? "HEOS" : (data.model_used === "manual" ? "Manuel" : "İdeal gaz");
         mode.textContent = data.property_warning || (data.mixture_string ? `${modelLabel}: ${data.mixture_string}` : modelLabel);
       }
       box.append(mode);

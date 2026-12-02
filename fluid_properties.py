@@ -407,10 +407,88 @@ def normalize_composition(rows: list[dict], basis: str) -> CompositionSummary:
     )
 
 
-# ---------------------------------------------------------------------------
-# Gas mixture evaluation — cascaded: CoolProp HEOS → ideal gas
-# ---------------------------------------------------------------------------
+GAS_MODEL_OPTIONS: dict[str, str] = {
+    "real": "HEOS (ISO 20765-2 / GERG-2008)",
+    "pr": "Peng-Robinson (PR-EOS)",
+    "srk": "Soave-Redlich-Kwong (SRK-EOS)",
+    "auto": "Otomatik (HEOS → PR → SRK → İdeal)",
+    "ideal": "İdeal Gaz (Z=1)",
+}
+
+_IDEAL_GAS_CP_MOLAR_J_MOLK: dict[str, float] = {
+    "Methane": 35.69,
+    "Ethane": 52.49,
+    "Propane": 73.60,
+    "Butane": 98.49,
+    "Nitrogen": 29.12,
+    "Oxygen": 29.38,
+    "Argon": 20.79,
+    "Helium": 20.79,
+    "Hydrogen": 28.84,
+    "CarbonDioxide": 37.13,
+    "CarbonMonoxide": 29.14,
+    "Ammonia": 35.06,
+    "Chlorine": 33.95,
+    "HydrogenSulfide": 34.20,
+    "Water": 33.59,
+    "Air": 29.19,
+}
+
+
 @lru_cache(maxsize=256)
+def _evaluate_mixture_state_eos(
+    backend: str,
+    mixture_string: str,
+    mole_fraction_items: tuple[tuple[str, float], ...],
+    pressure_bar_a: float,
+    temperature_c: float,
+) -> dict[str, Any] | None:
+    """CoolProp EOS evaluation (HEOS, PR, or SRK). Returns None if unsupported."""
+    try:
+        state = CP.AbstractState(backend, mixture_string)
+        if len(mole_fraction_items) > 1:
+            state.set_mole_fractions([frac for _, frac in mole_fraction_items])
+        t_k = temperature_c + 273.15
+        state.update(CP.PT_INPUTS, pressure_bar_a * 1e5, t_k)
+        z = state.compressibility_factor()
+        rho = state.rhomass()
+        cp = state.cpmass()
+        cv = state.cvmass()
+        if not (
+            math.isfinite(z) and z > 0.0
+            and math.isfinite(rho) and rho > 0.0
+            and math.isfinite(cp) and cp > 0.0
+            and math.isfinite(cv) and cv > 0.0
+        ):
+            return None
+        try:
+            mu = state.viscosity()
+            if not (math.isfinite(mu) and mu > 0.0):
+                mu = _gas_viscosity_fallback(t_k)
+        except Exception:
+            mu = _gas_viscosity_fallback(t_k)
+        k = cp / cv
+        phase = _phase_name(state.phase())
+        # shortcut: CoolProp mixture phase() flags gas blends as liquid; T_reducing/density heuristic, revisit near-critical blends
+        if phase == "liquid" and len(mole_fraction_items) > 1:
+            try:
+                if t_k > state.T_reducing() or rho < 0.5 * state.rhomass_reducing():
+                    phase = "gas"
+            except Exception:
+                pass
+        return {
+            "z": z,
+            "density_kg_m3": rho,
+            "viscosity_pa_s": mu,
+            "cp_j_kgk": cp,
+            "cv_j_kgk": cv,
+            "specific_heat_ratio": k,
+            "phase": phase,
+        }
+    except Exception:
+        return None
+
+
 def _evaluate_mixture_state_heos(
     mixture_string: str,
     mole_fraction_items: tuple[tuple[str, float], ...],
@@ -418,30 +496,7 @@ def _evaluate_mixture_state_heos(
     temperature_c: float,
 ) -> dict[str, Any] | None:
     """CoolProp HEOS evaluation. Returns None if the mixture is not supported."""
-    try:
-        state = CP.AbstractState("HEOS", mixture_string)
-        state.set_mole_fractions([frac for _, frac in mole_fraction_items])
-        state.update(CP.PT_INPUTS, pressure_bar_a * 1e5, temperature_c + 273.15)
-        z = state.compressibility_factor()
-        rho = state.rhomass()
-        mu = state.viscosity()
-        cp = state.cpmass()
-        cv = state.cvmass()
-        k = (cp / cv) if cv > 0 else None
-        phase = _phase_name(state.phase())
-        # shortcut: CoolProp mixture phase() flags gas blends as liquid; T_reducing/density heuristic, revisit near-critical blends
-        if phase == "liquid" and len(mole_fraction_items) > 1:
-            try:
-                t_k = temperature_c + 273.15
-                if t_k > state.T_reducing() or rho < 0.5 * state.rhomass_reducing():
-                    phase = "gas"
-            except Exception:
-                pass
-        return {"z": z, "density_kg_m3": rho, "viscosity_pa_s": mu,
-                "cp_j_kgk": cp, "cv_j_kgk": cv, "specific_heat_ratio": k,
-                "phase": phase}
-    except Exception:
-        return None
+    return _evaluate_mixture_state_eos("HEOS", mixture_string, mole_fraction_items, pressure_bar_a, temperature_c)
 
 
 @lru_cache(maxsize=256)
@@ -449,15 +504,33 @@ def _evaluate_mixture_state_fallback(
     average_mw: float,
     pressure_bar_a: float,
     temperature_c: float,
+    mole_fraction_items: tuple[tuple[str, float], ...] = (),
 ) -> dict[str, Any]:
-    """Ideal gas mixture fallback. Uses air-like defaults (k=1.4, Z=1.0)."""
+    """Ideal gas mixture evaluation with composition-weighted Cp/k (Z=1.0)."""
     t_k = temperature_c + 273.15
     p_pa = pressure_bar_a * 1e5
-    r = 8314.0
+    r = 8314.462618
     avg_rho = (p_pa * average_mw) / (r * t_k)
-    return {"z": 1.0, "density_kg_m3": avg_rho, "viscosity_pa_s": _gas_viscosity_fallback(t_k),
-            "cp_j_kgk": 1000.0, "cv_j_kgk": 714.0, "specific_heat_ratio": 1.4,
-            "phase": None}
+    if mole_fraction_items and average_mw > 0.0:
+        cp_molar = sum(frac * _IDEAL_GAS_CP_MOLAR_J_MOLK.get(comp, 29.12) for comp, frac in mole_fraction_items)
+        r_mol = 8.314462618
+        cv_molar = max(cp_molar - r_mol, 1.0)
+        cp_j_kgk = (cp_molar * 1000.0) / average_mw
+        cv_j_kgk = (cv_molar * 1000.0) / average_mw
+        k = cp_molar / cv_molar
+    else:
+        cp_j_kgk = 1000.0
+        cv_j_kgk = 714.0
+        k = 1.4
+    return {
+        "z": 1.0,
+        "density_kg_m3": avg_rho,
+        "viscosity_pa_s": _gas_viscosity_fallback(t_k),
+        "cp_j_kgk": cp_j_kgk,
+        "cv_j_kgk": cv_j_kgk,
+        "specific_heat_ratio": k,
+        "phase": None,
+    }
 
 
 def evaluate_gas_mixture(
@@ -469,25 +542,50 @@ def evaluate_gas_mixture(
 ) -> CompositionSummary:
     """Return CompositionSummary with Z, k, density, viscosity.
 
-    ``gas_model``: ``auto`` uses HEOS then ideal fallback, ``real`` requires HEOS,
-    ``ideal`` uses ideal-gas properties directly.
+    ``gas_model``: ``real``/``heos`` requires HEOS, ``pr`` requires Peng-Robinson,
+    ``srk`` requires Soave-Redlich-Kwong, ``auto`` cascades HEOS -> PR -> SRK -> ideal,
+    and ``ideal`` uses composition-aware ideal-gas properties directly.
     """
     model = gas_model.strip().lower()
-    if model not in {"auto", "real", "ideal"}:
-        raise ValueError("Gaz modeli 'real', 'auto' veya 'ideal' olmalidir.")
+    if model == "heos":
+        model = "real"
+    if model not in {"auto", "real", "pr", "srk", "ideal"}:
+        raise ValueError("Gaz modeli 'real', 'pr', 'srk', 'auto' veya 'ideal' olmalidir.")
     summary = normalize_composition(rows, basis)
-    ordered = list(summary.mole_fractions.items())
+    ordered = tuple(summary.mole_fractions.items())
     mw = summary.average_molecular_weight
 
-    props = None if model == "ideal" else _evaluate_mixture_state_heos(
-        summary.mixture_string, tuple(ordered), pressure_bar_a, temperature_c,
-    )
-    fallback_used = props is None or model == "ideal"
-    if props is None:
-        if model == "real":
-            raise ValueError("Gercek gaz modeli bu karisim icin kullanilamadi; 'auto' veya 'ideal' secin.")
-        props = _evaluate_mixture_state_fallback(mw, pressure_bar_a, temperature_c)
-    used_model = "ideal" if fallback_used else "heos"
+    props: dict[str, Any] | None = None
+    used_model = "ideal"
+    if model == "real":
+        props = _evaluate_mixture_state_eos("HEOS", summary.mixture_string, ordered, pressure_bar_a, temperature_c)
+        if props is None:
+            raise ValueError("Gercek gaz modeli (HEOS) bu karisim icin kullanilamadi; 'pr', 'srk', 'auto' veya 'ideal' secin.")
+        used_model = "heos"
+    elif model == "pr":
+        props = _evaluate_mixture_state_eos("PR", summary.mixture_string, ordered, pressure_bar_a, temperature_c)
+        if props is None:
+            raise ValueError("Peng-Robinson (PR) modeli bu karisim icin kullanilamadi; 'srk', 'auto' veya 'ideal' secin.")
+        used_model = "pr"
+    elif model == "srk":
+        props = _evaluate_mixture_state_eos("SRK", summary.mixture_string, ordered, pressure_bar_a, temperature_c)
+        if props is None:
+            raise ValueError("Soave-Redlich-Kwong (SRK) modeli bu karisim icin kullanilamadi; 'pr', 'auto' veya 'ideal' secin.")
+        used_model = "srk"
+    elif model == "auto":
+        for backend, label in (("HEOS", "heos"), ("PR", "pr"), ("SRK", "srk")):
+            props = _evaluate_mixture_state_eos(backend, summary.mixture_string, ordered, pressure_bar_a, temperature_c)
+            if props is not None:
+                used_model = label
+                break
+        if props is None:
+            props = _evaluate_mixture_state_fallback(mw, pressure_bar_a, temperature_c, ordered)
+            used_model = "ideal"
+    else:
+        props = _evaluate_mixture_state_fallback(mw, pressure_bar_a, temperature_c, ordered)
+        used_model = "ideal"
+
+    fallback_used = used_model == "ideal"
     assert props is not None
 
     return CompositionSummary(
@@ -524,17 +622,30 @@ def _pure_gas_sat(fluid: str, p_pa: float) -> dict[str, Any]:
         return {"t_sat_c": None, "t_bubble_c": None, "t_dew_c": None, "is_supercritical": False, "pc_bar_a": None}
 
 
-def _mixture_gas_sat(mix_str: str, fracs: list[float], p_pa: float, dom_comp: str) -> dict[str, Any]:
-    try:
-        state = CP.AbstractState("HEOS", mix_str)
-        state.set_mole_fractions(fracs)
-        state.update(CP.PQ_INPUTS, p_pa, 0)
-        tb = state.T() - 273.15
-        state.update(CP.PQ_INPUTS, p_pa, 1)
-        td = state.T() - 273.15
-        return {"t_sat_c": td, "t_bubble_c": tb, "t_dew_c": td, "is_supercritical": False, "pc_bar_a": None}
-    except Exception:
-        return _pure_gas_sat(dom_comp, p_pa)
+def _mixture_gas_sat(mix_str: str, fracs: list[float], p_pa: float, dom_comp: str, gas_model: str = "auto") -> dict[str, Any]:
+    model = gas_model.strip().lower()
+    if model == "pr":
+        backends: tuple[str, ...] = ("PR",)
+    elif model == "srk":
+        backends = ("SRK",)
+    elif model in {"real", "heos"}:
+        backends = ("HEOS",)
+    else:
+        backends = ("HEOS", "PR", "SRK")
+
+    for backend in backends:
+        try:
+            state = CP.AbstractState(backend, mix_str)
+            state.set_mole_fractions(fracs)
+            state.update(CP.PQ_INPUTS, p_pa, 0)
+            tb = state.T() - 273.15
+            state.update(CP.PQ_INPUTS, p_pa, 1)
+            td = state.T() - 273.15
+            if math.isfinite(tb) and math.isfinite(td):
+                return {"t_sat_c": td, "t_bubble_c": tb, "t_dew_c": td, "is_supercritical": False, "pc_bar_a": None}
+        except Exception:
+            continue
+    return _pure_gas_sat(dom_comp, p_pa)
 
 
 def get_gas_saturation_info(
@@ -542,6 +653,7 @@ def get_gas_saturation_info(
     pressure_bar_a: float,
     composition: list[dict[str, Any]] | None = None,
     composition_basis: str = "molar",
+    gas_model: str = "auto",
 ) -> dict[str, Any]:
     """Calculate saturation / bubble / dew point temperatures for gas preset or composition."""
     from config import GAS_PRESETS
@@ -560,7 +672,7 @@ def get_gas_saturation_info(
             total_pct = sum(c["fraction_pct"] for c in cleaned) or 100.0
             fracs = [c["fraction_pct"] / total_pct for c in cleaned]
         dom_comp = max(cleaned, key=lambda c: c["fraction_pct"])["component"]
-        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp)
+        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp, gas_model=gas_model)
 
     if gas_preset_or_fluid in GAS_PRESETS:
         comps = GAS_PRESETS[gas_preset_or_fluid]["components"]
@@ -569,7 +681,7 @@ def get_gas_saturation_info(
         mix_str = "&".join(c["component"] for c in comps)
         fracs = [c["fraction_pct"] / 100.0 for c in comps]
         dom_comp = max(comps, key=lambda c: c["fraction_pct"])["component"]
-        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp)
+        return _mixture_gas_sat(mix_str, fracs, p_pa, dom_comp, gas_model=gas_model)
 
     return _pure_gas_sat(canonical_gas_component(gas_preset_or_fluid), p_pa)
 
@@ -599,7 +711,13 @@ def evaluate_gas_phase_state(
     density = summary.density_kg_m3 if summary else None
     z = summary.z if summary else 1.0
 
-    sat_info = get_gas_saturation_info(name, pressure_bar_a, composition=composition, composition_basis=composition_basis)
+    sat_info = get_gas_saturation_info(
+        name,
+        pressure_bar_a,
+        composition=composition,
+        composition_basis=composition_basis,
+        gas_model=gas_model,
+    )
     t_sat = sat_info.get("t_sat_c")
     t_bubble = sat_info.get("t_bubble_c")
     t_dew = sat_info.get("t_dew_c")
@@ -1273,7 +1391,7 @@ def flash_multicomponent_mixture(
             x * HYDROCARBON_CRITICAL_CONSTANTS.get(c, {}).get("rho_l_std", 500.0)
             for x, c in zip(xs, comps, strict=False)
         )
-        rho_l = max(350.0, rho_l_weighted)
+        rho_l = max(50.0, rho_l_weighted)
 
     if phase == "liquid":
         rho_tp = float(rho_l)

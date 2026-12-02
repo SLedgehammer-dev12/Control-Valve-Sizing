@@ -324,9 +324,10 @@ def test_gas_fallback_flag_is_exposed(monkeypatch):
     from config import GAS_PRESETS
     from fluid_properties import evaluate_gas_mixture
 
-    monkeypatch.setattr(fluid_properties, "_evaluate_mixture_state_heos", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(fluid_properties, "_evaluate_mixture_state_eos", lambda *_args, **_kwargs: None)
     summary = evaluate_gas_mixture(GAS_PRESETS["Doğal Gaz"]["components"], "molar", 8.0, 20.0)
     assert summary.fallback_used is True
+    assert summary.model_used == "ideal"
 
 
 def test_gas_normal_path_is_not_marked_fallback():
@@ -352,3 +353,66 @@ def test_gas_model_real_vs_ideal():
     assert ideal.z == pytest.approx(1.0)
     with pytest.raises(ValueError, match="Gercek gaz"):
         evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "real")
+
+
+def test_gas_model_cubic_eos_and_auto_cascade():
+    import math
+
+    from config import GAS_PRESETS
+    from fluid_properties import evaluate_gas_mixture
+
+    for preset_name in ("Doğal Gaz", "H2-NG %50 (blend)", "Sentez Gazi (Syngas)", "Hidrojen zengin (H2-CO2)"):
+        rows = GAS_PRESETS[preset_name]["components"]
+        for model in ("pr", "srk"):
+            res = evaluate_gas_mixture(rows, "molar", 10.0, 20.0, model)
+            assert res.model_used == model
+            assert res.fallback_used is False
+            assert res.z is not None and math.isfinite(res.z) and res.z > 0.0
+            assert res.density_kg_m3 is not None and res.density_kg_m3 > 0.0
+            assert res.viscosity_pa_s is not None and res.viscosity_pa_s > 0.0
+            assert res.specific_heat_ratio is not None and res.specific_heat_ratio > 1.0
+
+    syngas_auto = evaluate_gas_mixture(GAS_PRESETS["Sentez Gazi (Syngas)"]["components"], "molar", 10.0, 20.0, "auto")
+    assert syngas_auto.model_used == "pr"
+    assert syngas_auto.fallback_used is False
+
+    klor_auto = evaluate_gas_mixture(GAS_PRESETS["Klor"]["components"], "molar", 10.0, 20.0, "auto")
+    assert klor_auto.model_used == "ideal"
+    assert klor_auto.fallback_used is True
+    assert klor_auto.specific_heat_ratio is not None and 1.25 < klor_auto.specific_heat_ratio < 1.38
+
+    argon_ideal = evaluate_gas_mixture(GAS_PRESETS["Argon"]["components"], "molar", 10.0, 20.0, "ideal")
+    propane_ideal = evaluate_gas_mixture(GAS_PRESETS["Propan"]["components"], "molar", 10.0, 20.0, "ideal")
+    assert argon_ideal.specific_heat_ratio is not None and argon_ideal.specific_heat_ratio > 1.60
+    assert propane_ideal.specific_heat_ratio is not None and propane_ideal.specific_heat_ratio < 1.20
+
+    with pytest.raises(ValueError, match="Peng-Robinson"):
+        evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "pr")
+    with pytest.raises(ValueError, match="Soave-Redlich-Kwong"):
+        evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "srk")
+    with pytest.raises(ValueError, match="Gaz modeli"):
+        evaluate_gas_mixture(GAS_PRESETS["Doğal Gaz"]["components"], "molar", 8.0, 20.0, "unknown")
+
+
+def test_gas_model_propagates_to_saturation_jt_and_cryo_flash():
+    import math
+
+    from fluid_properties import flash_multicomponent_mixture, get_gas_saturation_info
+    from joule_thomson import calc_joule_thomson_drop
+
+    for model in ("pr", "srk"):
+        sat = get_gas_saturation_info("Propan-Bütan (%50-50)", 5.0, gas_model=model)
+        assert sat["t_bubble_c"] is not None and math.isfinite(sat["t_bubble_c"])
+        assert sat["t_dew_c"] is not None and math.isfinite(sat["t_dew_c"])
+
+        jt = calc_joule_thomson_drop("Methane", 50.0, 10.0, 30.0, gas_model=model)
+        assert jt.delta_t_c > 5.0
+        assert jt.t2_c < 30.0
+
+    jt_ideal = calc_joule_thomson_drop("Methane", 50.0, 10.0, 30.0, gas_model="ideal")
+    assert jt_ideal.delta_t_c == pytest.approx(0.0)
+    assert jt_ideal.mu_jt_c_per_bar == pytest.approx(0.0)
+
+    cryo_flash = flash_multicomponent_mixture("Hidrojen", 1.5, -253.0)
+    assert cryo_flash.rho_liquid_kg_m3 is not None
+    assert cryo_flash.rho_liquid_kg_m3 < 150.0

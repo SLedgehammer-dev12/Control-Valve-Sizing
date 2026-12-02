@@ -9,6 +9,7 @@ import streamlit as st
 
 from config import DEFAULT_GAS_ROWS, GAS_PRESET_NAMES, GAS_PRESETS
 from fluid_properties import (
+    GAS_MODEL_OPTIONS,
     LIQUID_PRESETS,
     evaluate_gas_mixture,
     evaluate_liquid_preset,
@@ -71,7 +72,7 @@ DEFAULTS = {
     "liquid_flow_unit": "m³/h",
     "gas_basis": "molar",
     "gas_preset": "Doğal Gaz",
-    "gas_model": "real",
+    "gas_model": "auto",
     "gas_temp_c": 20.0,
     "gas_p1": 8.0,
     "gas_p2": 6.0,
@@ -1110,8 +1111,8 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
     with st.expander("Gaz Ozellikleri", expanded=True):
         gas_model = st.selectbox(
             "Gaz modeli",
-            options=["real", "auto", "ideal"],
-            format_func=lambda value: {"real": "Gerçek gaz (HEOS)", "auto": "Gerçek gaz (mümkünse)", "ideal": "İdeal gaz"}[value],
+            options=list(GAS_MODEL_OPTIONS.keys()),
+            format_func=lambda value: GAS_MODEL_OPTIONS[value],
             key="gas_model",
         )
         c1, c2, c3, c4 = st.columns(4)

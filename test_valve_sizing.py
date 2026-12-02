@@ -248,7 +248,8 @@ def test_gas_composition_fallback_handles_unknown_component():
         temperature_c=20.0,
     )
     assert result.z == 1.0
-    assert result.specific_heat_ratio == 1.4
+    assert 1.25 < result.specific_heat_ratio < 1.40
+    assert result.fallback_used is True
     assert 5.0 < result.density_kg_m3 < 7.0
 
 

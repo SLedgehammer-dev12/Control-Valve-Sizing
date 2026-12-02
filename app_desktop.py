@@ -172,7 +172,7 @@ class ValveSizingApp:
         self.liquid_temp_unit = _UnitVar(TEMPERATURE_UNITS, "C")
         self.liquid_pres_unit = _UnitVar(PRESSURE_UNITS, "bar_a")
         self.liquid_flow_unit = _UnitVar(LIQUID_FLOW_UNITS, "m3h")
-        self.gas_model = tk.StringVar(value="real")
+        self.gas_model = tk.StringVar(value="auto")
         self.gas_temp_unit = _UnitVar(TEMPERATURE_UNITS, "C")
         self.gas_pres_unit = _UnitVar(PRESSURE_UNITS, "bar_a")
         self.gas_flow_unit = _UnitVar(GAS_FLOW_UNITS, "nm3h")
@@ -776,7 +776,7 @@ class ValveSizingApp:
         gas_model_combo = ttk.Combobox(
             parent,
             textvariable=self.gas_model,
-            values=("real", "auto", "ideal"),
+            values=("real", "pr", "srk", "auto", "ideal"),
             state="readonly",
             width=16,
         )

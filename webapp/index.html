@@ -307,9 +307,11 @@
               <label class="field gas-model-field">
                 <span>Gaz modeli</span>
                 <select id="gas-model">
-                  <option value="real">Gerçek gaz (HEOS)</option>
-                  <option value="auto">Gerçek gaz (mümkünse)</option>
-                  <option value="ideal">İdeal gaz</option>
+                  <option value="auto" selected>Otomatik (HEOS → PR → SRK → İdeal)</option>
+                  <option value="real">HEOS (ISO 20765-2 / GERG-2008)</option>
+                  <option value="pr">Peng-Robinson (PR-EOS)</option>
+                  <option value="srk">Soave-Redlich-Kwong (SRK-EOS)</option>
+                  <option value="ideal">İdeal Gaz (Z=1)</option>
                 </select>
               </label>
               <label class="check-line"><input id="gas-composition-toggle" type="checkbox" aria-controls="gas-composition-fields"> Gaz kompozisyonunu oluştur</label>

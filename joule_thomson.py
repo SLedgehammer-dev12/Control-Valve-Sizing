@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import CoolProp.CoolProp as CP  # noqa: N817
 from CoolProp.CoolProp import PropsSI
 
 
@@ -88,7 +89,27 @@ def _resolve_coolprop_fluid_name(fluid: str) -> str:
     return mapping.get(f_clean.upper(), f_clean)
 
 
-def _calc_isenthalpic_t2(cp_fluid: str, p1_pa: float, p2_pa: float, t1_k: float) -> float:
+def _calc_isenthalpic_t2(
+    cp_fluid: str,
+    p1_pa: float,
+    p2_pa: float,
+    t1_k: float,
+    gas_model: str = "auto",
+) -> float:
+    model = gas_model.strip().lower()
+    if model == "ideal":
+        return float(t1_k)
+    if model in {"pr", "srk"}:
+        try:
+            state = CP.AbstractState(model.upper(), cp_fluid)
+            state.update(CP.PT_INPUTS, p1_pa, t1_k)
+            h1 = state.hmass()
+            state.update(CP.HmassP_INPUTS, h1, p2_pa)
+            t2_k = float(state.T())
+            if math.isfinite(t2_k) and t2_k > 0.0:
+                return t2_k
+        except Exception:
+            pass
     try:
         h1 = PropsSI("H", "P", p1_pa, "T", t1_k, cp_fluid)
         t2_k = PropsSI("T", "P", p2_pa, "H", h1, cp_fluid)
@@ -105,6 +126,7 @@ def calc_joule_thomson_drop(
     p2_bar_a: float,
     t1_c: float,
     specific_gravity: float = 0.60,
+    gas_model: str = "auto",
 ) -> JouleThomsonResult:
     """Calculate Joule-Thomson expansion temperature change and hydrate risk."""
     if p1_bar_a <= p2_bar_a:
@@ -120,7 +142,7 @@ def calc_joule_thomson_drop(
     dp_bar = float(p1_bar_a - p2_bar_a)
 
     cp_fluid = _resolve_coolprop_fluid_name(fluid)
-    t2_k = _calc_isenthalpic_t2(cp_fluid, p1_pa, p2_pa, t1_k)
+    t2_k = _calc_isenthalpic_t2(cp_fluid, p1_pa, p2_pa, t1_k, gas_model=gas_model)
     t2_c = t2_k - 273.15
     delta_t_c = t1_c - t2_c
     mu_jt = delta_t_c / dp_bar if dp_bar > 0 else 0.0
