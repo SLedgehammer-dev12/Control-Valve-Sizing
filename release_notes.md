@@ -1,4 +1,4 @@
-# Control Valve Sizing v3.5.3
+# Control Valve Sizing v3.5.4
 
 IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
@@ -6,20 +6,19 @@ IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
 ## Bu sürümde yeni
 
-### Mühendislik & Termodinamik Doğruluk Düzeltmeleri
-- **Kavitasyon & Flashing Sınıflandırması**: `two_phase.cavitation_severity()` eşikleri ISA-RP75.23 ile hizalandı; `trim_guidance.evaluate_cavitation_severity()` içinde `P2 <= Pv` flashing kontrolü eklenerek flashing servislerine yanlışlıkla çok kademeli anti-kavitasyon trim önerilmesi engellendi.
-- **Termodinamik & Buhar Motoru**: `thermo.Chemical.Cp` 1000× birim şişirme hatası giderildi; `get_gas_saturation_info()` için kütle→mol kesri dönüşümü ve baskın bileşen seçimi eklendi; `size_steam_valve()` içinde `fp` ölçeklemesi, doymuş buhar (`Q=1.0`) ve alt-soğutulmuş/ıslak buhar uyarısı eklendi.
-- **Aktüatör, Multi-Case & PSV Güvenliği**: `select_actuator` güvenlik marjı `min(open, close)` itkisine göre düzeltildi ve `DA-350` stroku `80 mm`'ye çıkarıldı; `size_multicase` tüm çalışma durumlarında taşma kontrolüne geçirildi.
+### Standartlara Uygun Gaz Durum Denklemleri (EOS)
+- **Seçilebilir EOS Modelleri**: `HEOS (ISO 20765-2 / GERG-2008)`, `Peng-Robinson (PR-EOS)`, `Soave-Redlich-Kwong (SRK-EOS)`, kademeli `Otomatik (HEOS → PR → SRK → İdeal)` ve `İdeal Gaz (Z=1)` tüm arayüzlere (`webapp`, Masaüstü, Streamlit) ve API'ye eklendi.
+- **Yüksek H₂ & Sentez Gazı Desteği**: `H2-NG %50 (blend)`, `Sentez Gazi (Syngas)` ve `H2-CO2` karışımları artık `PR` / `SRK` üzerinden gerçek gaz olarak yakınsıyor ve boyutlandırılıyor.
+- **Bileşime Duyarlı İdeal Gaz (`Z=1`)**: Sabit `k=1.4` varsayımı yerine bileşen molar ısı kapasitelerinden ($C_p/C_v$) bileşime göre özgül ısı oranı hesaplanıyor.
 
-### Tarayıcı Web UI, Masaüstü ve API Güvenlik Sertleştirmesi
-- **Web UI (`webapp/`)**: `kPa_a`/`MPa_a`/`atm_a` basınç dönüşümleri, ΔP rozeti ve buhar faz kontrolü birim değişimlerine senkronize edildi; 2B CFD simülasyonunda gaz/buhar gerçek hacimsel debisi, ISA-20 akışkan/servis alanları, çoklu-durum debi dönüşümleri, proje kaydet/aç şeması, yapışkan sonuç çubuğu ve CSP uyumu düzeltildi.
-- **Masaüstü & Streamlit**: `app_desktop.py` üretici değişiminde `FL`/`Fd`/`xT` katsayılarını otomatik günceller; `app_web.py` 3B marj yüzeyi ölçeği ve faz kontrolleri API ile hizalandı.
-- **API & Çekirdek Korumaları**: `NaN`/`Inf`/`P<=0` sınır doğrulamaları, 1 MB chunked gövde ve 512 KB proje içe aktarma boyut limitleri, ISA-20 HTML/Excel formül enjeksiyon koruması eklendi.
+### Termodinamik Tutarlılık & Arayüz İyileştirmeleri
+- **Joule-Thomson & Doygunluk Senkronizasyonu**: Seçilen `gas_model` artık karışım çiğ/kabarcık doygunluk noktalarına, faz teşhisine ve izentalpik Joule-Thomson düşümü hesabına da iletiliyor (`ideal` modda $\Delta T_{JT} = 0$, `pr`/`srk` modlarında kübik EOS).
+- **Kriyojenik VLE Sıvı Yoğunluğu**: `flash_multicomponent_mixture()` alt sınırı `350 kg/m³` yerine `50 kg/m³` yapılarak sıvı hidrojen (`~70.8 kg/m³`) gibi kriyojenik akışkanların yoğunluğu korundu.
+- **Varsayılan Model Hizalaması**: Web, Masaüstü ve Streamlit varsayılanı API ile uyumlu olarak `"auto"` (`Otomatik`) yapıldı; tüm gaz presetleri ilk seçimde hatasız çalışır.
 
 ### Test ve Doğrulama
-- **Pytest**: 786/786 test %100 başarılı (**%94.20** toplam kapsama) + JavaScript birim testleri (`node --test`).
-- **Bağımsız IEC Doğrulama (`verify_scenarios.py`)**: 12/12 senaryo %100 başarılı.
-- **Endüstriyel Tesis Doğrulama (`verify_50_scenarios.py`)**: 52/52 senaryo %100 başarılı.
+- **Pytest**: 788/788 test %100 başarılı + `ruff` ve `mypy` kontrolleri temiz.
+- **Canlı Tarayıcı Doğrulaması**: `PR`, `SRK`, `Auto` ve `Ideal` akışları canlı Webapp üzerinden test edildi.
 
 ---
 

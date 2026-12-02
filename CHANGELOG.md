@@ -2,6 +2,17 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.5.4] - 2026-12-02
+
+### Added
+- **Standards-Compliant Gas EOS Models**: Added `Peng-Robinson (PR)` and `Soave-Redlich-Kwong (SRK)` cubic EOS backends alongside `HEOS (ISO 20765-2 / GERG-2008)`, cascading `auto` (`HEOS → PR → SRK → Ideal`), and `ideal` across `fluid_properties.py`, FastAPI (`api.py`), browser (`webapp/`), desktop (`app_desktop.py`), and Streamlit (`app_web.py`). Resolves real-gas sizing for high-H₂ blends (`H2-NG %50`), `Syngas`, and `H2-CO2` via `PR`/`SRK`.
+- **Composition-Aware Ideal Gas Fallback**: Replaced hardcoded `k=1.4`, `Cp=1000` with molar-weighted ideal-gas `Cp`/`Cv`/`k` from component heat capacities (`Argon ~1.67`, `Propane ~1.13`, `Chlorine ~1.32`).
+
+### Fixed
+- **Joule-Thomson & Saturation Propagation**: Propagated `gas_model` to `get_gas_saturation_info()`, `evaluate_gas_phase_state()`, `calc_joule_thomson_drop()`, and `_evaluate_two_phase_gas()`.
+- **Cryogenic VLE Density & Unified Default**: Lowered `flash_multicomponent_mixture()` fallback liquid density floor from `350` to `50 kg/m³` (preserving cryogenic liquid H₂ density) and aligned default UI `gas_model` with API `"auto"`.
+- **Verification**: Expanded test suite to 788 passing tests with live browser verification.
+
 ## [3.5.3] - 2026-12-02
 
 ### Fixed

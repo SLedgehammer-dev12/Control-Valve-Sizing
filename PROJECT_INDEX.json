@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "project_name": "control-valve-sizing",
-  "version": "3.5.3",
-  "indexed_at": "2026-12-02T00:04:00.000000+03:00",
+  "version": "3.5.4",
+  "indexed_at": "2026-12-02T22:07:00.000000+03:00",
   "staleness_threshold_days": 7,
   "freshness_score": 100,
   "metrics": {
-    "test_count": 786,
+    "test_count": 788,
     "test_coverage_percent": 94.2,
     "industrial_scenarios_count": 52,
     "industrial_scenarios_pass_rate": 100.0,
