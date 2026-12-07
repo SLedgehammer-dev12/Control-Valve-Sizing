@@ -1,4 +1,4 @@
-# Control Valve Sizing v3.5.4
+# Control Valve Sizing v3.6.0
 
 IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
@@ -6,19 +6,20 @@ IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
 ## Bu sürümde yeni
 
-### Standartlara Uygun Gaz Durum Denklemleri (EOS)
-- **Seçilebilir EOS Modelleri**: `HEOS (ISO 20765-2 / GERG-2008)`, `Peng-Robinson (PR-EOS)`, `Soave-Redlich-Kwong (SRK-EOS)`, kademeli `Otomatik (HEOS → PR → SRK → İdeal)` ve `İdeal Gaz (Z=1)` tüm arayüzlere (`webapp`, Masaüstü, Streamlit) ve API'ye eklendi.
-- **Yüksek H₂ & Sentez Gazı Desteği**: `H2-NG %50 (blend)`, `Sentez Gazi (Syngas)` ve `H2-CO2` karışımları artık `PR` / `SRK` üzerinden gerçek gaz olarak yakınsıyor ve boyutlandırılıyor.
-- **Bileşime Duyarlı İdeal Gaz (`Z=1`)**: Sabit `k=1.4` varsayımı yerine bileşen molar ısı kapasitelerinden ($C_p/C_v$) bileşime göre özgül ısı oranı hesaplanıyor.
+### Üretici Bültenleriyle Doğrulanmış Vana Katalogları (`vendor_catalog.py`)
+- **Satır Bazlı $C_v$ / $F_L$ / $x_T$ Güncellemeleri**: Masoneilan (Camflex II 35002 & 21000), SAMSON (Type 3241 T 8012/T 8015), ARCA (ECOTROL 8C/6N), Flowserve Valtek (Mark One), Valmet/Neles (G-Series, R-Series, Neldisc), Fisher (8560/8580 CL150) ve WuZhong (HCB/CV3000) katalogları güncel teknik bültenlere göre güncellendi.
+- **Geometrik DN250–DN1000 Ölçekleme & Küçük Çaplar**: Döner vanalarda kaybolan DN250/DN300 boyutları ve fiziksel olmayan $C_v$ sıçramaları geometrik $DN^2$ ölçeklemesiyle giderildi; DN15/DN20 boyutları, `default_characteristic`, `rangeability` ve `"USA / Global"` / `"Europe / Global"` bölge filtreleri eklendi.
 
-### Termodinamik Tutarlılık & Arayüz İyileştirmeleri
-- **Joule-Thomson & Doygunluk Senkronizasyonu**: Seçilen `gas_model` artık karışım çiğ/kabarcık doygunluk noktalarına, faz teşhisine ve izentalpik Joule-Thomson düşümü hesabına da iletiliyor (`ideal` modda $\Delta T_{JT} = 0$, `pr`/`srk` modlarında kübik EOS).
-- **Kriyojenik VLE Sıvı Yoğunluğu**: `flash_multicomponent_mixture()` alt sınırı `350 kg/m³` yerine `50 kg/m³` yapılarak sıvı hidrojen (`~70.8 kg/m³`) gibi kriyojenik akışkanların yoğunluğu korundu.
-- **Varsayılan Model Hizalaması**: Web, Masaüstü ve Streamlit varsayılanı API ile uyumlu olarak `"auto"` (`Otomatik`) yapıldı; tüm gaz presetleri ilk seçimde hatasız çalışır.
+### Hesaplama Motorları & Mühendislik Doğruluğu
+- **ISA-20 PSV & API 14E Düzeltmeleri**: `datasheet_isa20.py` ↔ `safety_piping.py` anahtar uyuşmazlığı giderildi (H₂ ve yüksek basınçlı buhardaki 3×–4× eksik PSV yükü düzeltildi); API 14E kontrolü çıkış yoğunluğu ($\rho_2$) ve iki fazlı flashing hızıyla hizalandı.
+- **Buhar, Flashing & Termodinamik**: `size_steam_valve` alt-soğutulmuş/süperkritik koruması + `fp > 0`, entegre Clausius-Clapeyron + $T_2$ buhar yoğunluğu, CoolProp viskozite izolasyonu & `@lru_cache` kopya güvenliği, ASME B16.34 malzeme bazlı MAWP / WCB MDMT uyarıları ve ANSI/FCI 70-2 Sınıf VI kabarcık tablosu, J-T H₂ işareti, Schedule 40 et kalınlığı ve gerçek gaz ses hızı ($Z$) eklendi.
+
+### 3D Görünüm, 2D CFD, API & Kullanıcı Arayüzleri
+- **3D & 2D Görselleştirme**: `valve_3d.py` `_sphere` üçgenleme/normal ve `_cylinder` kapak normalleri düzeltildi; `/api/valve-mesh` DN1000'e çıkarıldı; Three.js `BoxGeometry` bellek sızıntısı ve `webglcontextlost` koruması ile `flow_2d_viewer.js` ekran dışı 60 FPS duraklatması (`IntersectionObserver`) eklendi.
+- **Web, Masaüstü & Streamlit**: Web UI'daki `NaN kN` aktüatör itme hatası, flashing/kavitasyon servis ayrımı, `#diag-jt`, proje JSON `Pv`/`Pc` birim dönüşümü, açık tema kontrastı + WCAG `:focus-visible`/ARIA, Safari preset filtresi, Desktop `readonly`/kayıt/debounce ve Streamlit `<= 0 bar(g)` gösterge basıncı düzeltildi.
 
 ### Test ve Doğrulama
-- **Pytest**: 788/788 test %100 başarılı + `ruff` ve `mypy` kontrolleri temiz.
-- **Canlı Tarayıcı Doğrulaması**: `PR`, `SRK`, `Auto` ve `Ideal` akışları canlı Webapp üzerinden test edildi.
+- **Pytest**: 796/796 test %100 başarılı + JS birim testleri (2/2) + `ruff check .` 0 hata.
 
 ---
 

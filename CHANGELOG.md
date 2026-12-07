@@ -2,6 +2,17 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.6.0] - 2026-12-07
+
+### Added
+- **Manufacturer-Verified Vendor Catalog (`vendor_catalog.py`)**: Cross-checked and updated published $C_v$, $F_L$, $x_T$, and series names against official technical bulletins for Masoneilan (Camflex II 35002 & 21000), SAMSON (Type 3241 T 8012/T 8015), ARCA (ECOTROL 8C/6N), Flowserve Valtek (Mark One), Valmet/Neles (G-Series, R-Series, Neldisc), Fisher (8560/8580 CL150), and WuZhong (HCB/CV3000). Added DN15/DN20 small sizes, `default_characteristic`, `rangeability`, geometric $(DN/DN_{\text{last}})^2$ DN250–DN1000 scaling (fixing missing DN250/DN300 on rotary series), and `"USA / Global"` / `"Europe / Global"` region filtering.
+
+### Fixed
+- **Engineering & Safety Calculations**: Fixed ISA-20 PSV relief capacity key mismatch in `datasheet_isa20.py` & `safety_piping.py` (preventing 3×–4× under-sizing for H₂/steam), API 14E outlet density ($\rho_2$) & two-phase flashing velocity checks, `size_steam_valve` subcooled/supercritical guards & `fp > 0` validation, integrated Clausius-Clapeyron `flash_fraction` + $T_2$ vapor density, isolated CoolProp viscosity fallback & cache copy isolation in `fluid_properties.py`, ASME B16.34 material-specific MAWP & WCB MDMT/high-temp warnings + ANSI/FCI 70-2 Class VI bubble rates, J-T H₂ sign & `t2_k > 1 K` floor, `expansion_loop_length` `pipe_outer_diameter_mm`, actuator seat load / safety factor / DN-scaled stem, real-gas speed of sound ($Z$) & outlet volume scaling, Schedule 40 wall thickness in `valve_noise.py`, and split-range `[0, 100]` opening clamping.
+- **3D Visualization, 2D CFD & API/IO**: Fixed `_sphere()` outward triangulation & 64 degenerate pole triangles and `_cylinder()` end-cap normals in `valve_3d.py`; raised `/api/valve-mesh` limit to DN1000 with lightweight `build_valve_parts()`; rejected nested `NaN`/`Infinity` in `project_io.py`; tightened FastAPI report/flow validation (400 instead of 500); applied `design_margin_pct` and `multi_cell` wrapping in `reporting.py` PDFs.
+- **Web, Desktop & Streamlit UIs**: Fixed `NaN kN` actuator thrust badge, `fail_safe_recommended`, liquid flashing vs gas/steam choked cavitation display, `#diag-jt` wiring, `packing_emissions` output, project JSON `Pv`/`Pc` unit conversion, `AbortController` + debounce, Safari preset filtering, Light Theme contrast & WCAG `:focus-visible`/ARIA, Three.js `BoxGeometry` disposal + `webglcontextlost` guard + Z-axis `0.05–1.0` alignment, and `flow_2d_viewer.js` off-screen `IntersectionObserver` + HiDPI fix. Fixed Desktop `readonly` preservation, project save/load fields, `<Return>` in multiline gas input, and CoolProp debounce; fixed Streamlit gauge pressure `<= 0 bar(g)` bounds, `xT` tooltip, keyboard tooltips, and `_cv_margin_surface` flow scaling.
+- **Verification**: Expanded test suite to 796 passing pytest tests + 2 JS unit tests (`ruff check .` clean).
+
 ## [3.5.4] - 2026-12-02
 
 ### Added

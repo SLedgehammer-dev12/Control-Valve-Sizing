@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "project_name": "control-valve-sizing",
-  "version": "3.5.4",
+  "version": "3.6.0",
   "indexed_at": "2026-12-02T22:07:00.000000+03:00",
   "staleness_threshold_days": 7,
   "freshness_score": 100,
