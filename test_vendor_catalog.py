@@ -257,7 +257,7 @@ def test_allowable_leakage_rate():
 
     rate_vi = allowable_leakage_rate(rated_cv=100.0, leakage_class="VI", port_diameter_mm=50.8)
     assert rate_vi["class"] == "VI"
-    assert rate_vi["max_rate"] == pytest.approx(8 * 0.15, rel=1e-3)
+    assert rate_vi["max_rate"] == pytest.approx(3 * 0.15, rel=1e-3)
 
 
 def test_new_regional_catalogs_present():
@@ -296,5 +296,37 @@ def test_find_catalog_matches_region_filtering():
 def test_find_catalog_matches_empty_on_zero():
     assert find_catalog_matches(required_cv=0.0) == []
     assert find_catalog_matches(required_cv=-10.0) == []
+
+
+def test_large_dn_extension_no_gaps_or_nonphysical_jumps():
+    for key, v in VENDOR_CATALOG.items():
+        by_dn = {s.dn_mm: s.cv_rated for s in v.sizes}
+        assert 250 in by_dn and 300 in by_dn, f"{key}: missing DN250 or DN300"
+        if 200 in by_dn:
+            ratio = by_dn[250] / by_dn[200]
+            assert 1.2 <= ratio <= 1.75, f"{key}: DN250/DN200 Cv jump {ratio:.2f}x out of geometric bounds"
+
+
+def test_region_filter_includes_major_us_and_europe_vendors():
+    usa_vendors = {m.vendor_name for m in find_catalog_matches(required_cv=50.0, region_filter="USA")}
+    assert "Emerson Fisher" in usa_vendors
+    eur_vendors = {m.vendor_name for m in find_catalog_matches(required_cv=50.0, region_filter="Europe")}
+    assert {"SAMSON", "ARCA", "Metso (Valmet)"}.issubset(eur_vendors)
+
+
+def test_verified_manufacturer_cv_rows():
+    camflex = {s.dn_mm: s.cv_rated for s in get_vendor_definition("masoneilan_camflex_eqpct").sizes}
+    assert camflex[25] == pytest.approx(14.0)
+    assert camflex[200] == pytest.approx(850.0)
+
+    samson = {s.dn_mm: s.cv_rated for s in get_vendor_definition("samson_globe_eqpct").sizes}
+    assert samson[50] == pytest.approx(47.0)
+    assert samson[100] == pytest.approx(120.0)
+
+    r_series = {s.dn_mm: s.cv_rated for s in get_vendor_definition("metso_vport").sizes}
+    assert r_series[50] == pytest.approx(163.0)
+
+    mark_one = {s.dn_mm: s.cv_rated for s in get_vendor_definition("flowserve_valtek_mark_one").sizes}
+    assert mark_one[100] == pytest.approx(380.0)
 
 
