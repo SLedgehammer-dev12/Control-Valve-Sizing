@@ -11,7 +11,7 @@ import sys
 from dataclasses import asdict, is_dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -65,7 +65,7 @@ from units import (
     temperature_to_c,
     validate_unit_key,
 )
-from valve_3d import build_valve_figure
+from valve_3d import build_valve_parts
 from valve_curve import (
     calc_installed_flow_ratio,
     cv_at_opening,
@@ -590,22 +590,14 @@ def _reject_non_gas_phase(fluid: dict[str, Any], allow_two_phase: bool = False) 
 
 @lru_cache(maxsize=64)
 def _valve_mesh_cached(dn_mm: int) -> tuple[dict[str, Any], ...]:
-    figure = build_valve_figure(float(dn_mm))
     parts: list[dict[str, Any]] = []
-    for trace in figure.data:
-        x = list(trace.x) if trace.x is not None else []
-        y = list(trace.y) if trace.y is not None else []
-        z = list(trace.z) if trace.z is not None else []
-        i = list(trace.i) if trace.i is not None else []
-        j = list(trace.j) if trace.j is not None else []
-        k = list(trace.k) if trace.k is not None else []
+    for (x, y, z, i, j, k), _color, name in build_valve_parts(float(dn_mm)):
         positions: list[float] = []
         for px, py, pz in zip(x, y, z, strict=False):
             positions.extend((float(px), float(py), float(pz)))
         indices: list[int] = []
         for a, b, c in zip(i, j, k, strict=False):
             indices.extend((int(a), int(b), int(c)))
-        name = str(trace.name or "Parça")
         parts.append(
             {
                 "name": name,
@@ -618,7 +610,7 @@ def _valve_mesh_cached(dn_mm: int) -> tuple[dict[str, Any], ...]:
 
 
 def _valve_mesh(dn_mm: float) -> list[dict[str, Any]]:
-    dn = int(round(_clamp(float(dn_mm), 15.0, 600.0)))
+    dn = int(round(_clamp(float(dn_mm), 15.0, 1000.0)))
     return [dict(part) for part in _valve_mesh_cached(dn)]
 
 
@@ -943,6 +935,42 @@ def _response(
     payload["visuals"] = _json_safe(_visuals(result, characteristic, authority_pr))
     if two_phase_analysis is not None:
         payload["two_phase_analysis"] = _json_safe(two_phase_analysis)
+    if isinstance(payload.get("valve_spec"), dict):
+        try:
+            from packing_emissions import recommend_packing_system
+
+            temp_c = float(payload.get("temperature_c", fluid.get("temperature_c", 25.0)))
+            fluid_name = str(fluid.get("preset") or fluid.get("name") or payload.get("service") or "Water")
+            pack = recommend_packing_system(
+                temperature_c=temp_c,
+                pressure_bar_a=float(payload.get("p1", 10.0)),
+                fluid_name=fluid_name,
+            )
+            payload["valve_spec"].setdefault("packing_standard", pack.emission_standard)
+            payload["valve_spec"].setdefault("packing_note", f"{pack.packing_type} — {pack.bonnet_recommendation}")
+        except Exception:
+            pass
+    if payload.get("service") == "gas" and "joule_thomson_dt_c" not in payload:
+        if isinstance(two_phase_analysis, dict) and two_phase_analysis.get("delta_t_jt_c") is not None:
+            payload["joule_thomson_dt_c"] = two_phase_analysis["delta_t_jt_c"]
+            payload["temperature_outlet_c"] = two_phase_analysis.get("t2_c")
+        else:
+            try:
+                p1_val = float(payload.get("p1", 0.0))
+                p2_val = float(payload.get("p2", 0.0))
+                t1_val = float(payload.get("temperature_c", 20.0))
+                if p1_val > p2_val > 0.0:
+                    jt = calc_joule_thomson_drop(
+                        fluid=str(fluid.get("preset") or fluid.get("name") or "Methane"),
+                        p1_bar_a=p1_val,
+                        p2_bar_a=p2_val,
+                        t1_c=t1_val,
+                        specific_gravity=float(payload.get("gas_specific_gravity", 0.60)),
+                    )
+                    payload["joule_thomson_dt_c"] = round(-jt.delta_t_c, 1)
+                    payload["temperature_outlet_c"] = round(jt.t2_c, 1)
+            except Exception:
+                pass
     return _json_safe(payload)
 
 
@@ -996,16 +1024,17 @@ def catalog_matches(
     required_cv: float,
     design_margin: float = 10.0,
     characteristic: str = "equal_percentage",
-    region: str | None = None,
+    region: str | None = Query(None, max_length=64),
 ) -> list[dict[str, Any]]:
     req_cv = _require_positive(required_cv, "Gerekli Cv")
     margin = _number_or_400(design_margin, "Tasarım marjı")
+    char = _characteristic_or_400(characteristic)
     if margin < 0 or margin > 200:
         raise HTTPException(status_code=400, detail="Tasarım marjı %0 ile %200 arasında olmalıdır.")
     matches = find_catalog_matches(
         required_cv=req_cv,
         design_margin_pct=margin,
-        flow_characteristic=characteristic,
+        flow_characteristic=char,
         region_filter=region,
     )
     return _json_safe([
@@ -1057,7 +1086,7 @@ def meta() -> dict[str, Any]:
 
 
 @app.get("/api/valve-mesh")
-def valve_mesh(dn: float = Query(50.0, ge=15.0, le=600.0)) -> dict[str, Any]:
+def valve_mesh(dn: float = Query(50.0, ge=15.0, le=1000.0)) -> dict[str, Any]:
     return {"dn_mm": int(round(dn)), "parts": _valve_mesh(dn)}
 
 
@@ -1088,8 +1117,8 @@ def liquid_properties(request: LiquidPropertiesRequest) -> dict[str, Any]:
     temperature_c = _temperature_or_400(request.temperature_value, temperature_unit)
     try:
         return _json_safe(evaluate_liquid_preset(request.preset, pressure_bar_a, temperature_c))
-    except (ValueError, OverflowError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        _handle_endpoint_error(exc, "Liquid properties")
 
 
 @app.post("/api/convert")
@@ -1517,17 +1546,17 @@ async def import_project(request: Request) -> JSONResponse:
 class ISA20ReportRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
-    tag_number: str = "CV-101"
-    service_description: str = "Proses Kontrol Vanası"
-    line_number: str = '3"-P-101-CS'
-    pid_number: str = "PID-010"
-    service_type: str = "Liquid"
-    fluid_name: str = "Water"
+    tag_number: str = Field("CV-101", max_length=64)
+    service_description: str = Field("Proses Kontrol Vanası", max_length=256)
+    line_number: str = Field('3"-P-101-CS', max_length=64)
+    pid_number: str = Field("PID-010", max_length=64)
+    service_type: str = Field("Liquid", max_length=32)
+    fluid_name: str = Field("Water", max_length=128)
     sizing_result: dict[str, Any]
-    vendor_key: str = "fisher_globe_eqpct"
-    body_material: str = "WCB"
-    bonnet_type: str = "Standard"
-    end_connections: str = "Flanged ASME B16.5 RF"
+    vendor_key: str = Field("fisher_globe_eqpct", max_length=64)
+    body_material: str = Field("WCB", max_length=64)
+    bonnet_type: str = Field("Standard", max_length=64)
+    end_connections: str = Field("Flanged ASME B16.5 RF", max_length=128)
 
 
 @app.post("/api/report/isa20")
@@ -1551,6 +1580,8 @@ def generate_isa20(req: ISA20ReportRequest) -> dict[str, Any]:
             "html": generate_isa20_html(sheet),
             "datasheet": _json_safe(asdict(sheet)),
         }
+    except (TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Geçersiz boyutlandırma verisi: {exc}") from exc
     except Exception as exc:
         _handle_endpoint_error(exc, "ISA-20 report generation")
 
@@ -1558,7 +1589,7 @@ def generate_isa20(req: ISA20ReportRequest) -> dict[str, Any]:
 class MarkdownReportRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
-    service: str
+    service: str = Field(..., max_length=32)
     fluid_summary: dict[str, Any] | None = None
     sizing_result: dict[str, Any]
 
@@ -1569,6 +1600,8 @@ def generate_markdown_report(req: MarkdownReportRequest) -> dict[str, str]:
         sizing_obj = _pack_result(req.sizing_result)
         report_md = build_report(req.service, req.fluid_summary, sizing_obj)
         return {"report_markdown": report_md}
+    except (TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=f"Geçersiz boyutlandırma verisi: {exc}") from exc
     except Exception as exc:
         _handle_endpoint_error(exc, "Markdown report generation")
 
@@ -1629,6 +1662,8 @@ def size_multicase_endpoint(req: MultiCaseRequest) -> dict[str, Any]:
 
 
 class Flow2DRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     d1_mm: float = Field(50.0, gt=0, le=5000.0, allow_inf_nan=False)
     d2_mm: float = Field(50.0, gt=0, le=5000.0, allow_inf_nan=False)
     dn_mm: float = Field(50.0, gt=0, le=2000.0, allow_inf_nan=False)
@@ -1640,12 +1675,12 @@ class Flow2DRequest(BaseModel):
     opening_pct: float = Field(70.0, ge=0, le=100.0, allow_inf_nan=False)
     fl: float = Field(0.90, gt=0, le=1.0, allow_inf_nan=False)
     is_choked: bool = False
-    fluid_type: str = "liquid"
+    fluid_type: Literal["liquid", "gas", "steam"] = "liquid"
     viscosity_pa_s: float = Field(0.001, gt=0, allow_inf_nan=False)
     sonic_velocity_m_s: float = Field(1480.0, gt=0, allow_inf_nan=False)
     nx: int = Field(140, ge=20, le=300)
     ny: int = Field(50, ge=10, le=120)
-    valve_type: str = "globe"
+    valve_type: Literal["globe", "butterfly", "ball", "vport", "eccentric", "angle"] = "globe"
 
 
 @app.post("/api/flow-simulation-2d")

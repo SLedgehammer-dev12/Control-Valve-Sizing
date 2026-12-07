@@ -144,6 +144,10 @@ def two_phase_density_homogeneous(
         return rho_liquid_kg_m3
     if quality_x >= 1.0:
         return rho_gas_kg_m3
+    if rho_gas_kg_m3 <= 0.0:
+        return rho_liquid_kg_m3
+    if rho_liquid_kg_m3 <= 0.0:
+        return rho_gas_kg_m3
     return 1.0 / (quality_x / rho_gas_kg_m3 + (1.0 - quality_x) / rho_liquid_kg_m3)
 
 
@@ -167,6 +171,27 @@ def two_phase_viscosity_homogeneous(
     return quality_x * mu_gas_pa_s + (1.0 - quality_x) * mu_liquid_pa_s
 
 
+def flash_outlet_temperature_c(
+    inlet_pressure_bar: float,
+    outlet_pressure_bar: float,
+    inlet_temperature_c: float,
+    h_vap_j_kg: float,
+    gas_constant_kj_kgk: float = 0.4615,
+    vapor_pressure_bar: float | None = None,
+) -> float:
+    """Estimate outlet saturation temperature [C] after adiabatic flashing via integrated Clausius-Clapeyron."""
+    p_start = min(inlet_pressure_bar, vapor_pressure_bar) if (vapor_pressure_bar is not None and vapor_pressure_bar > 0) else inlet_pressure_bar
+    if outlet_pressure_bar >= p_start or h_vap_j_kg <= 0:
+        return float(inlet_temperature_c)
+    t_k = max(inlet_temperature_c + 273.15, 1.0)
+    r_kj_kgk = max(gas_constant_kj_kgk, 0.01)
+    h_vap_kj_kg = h_vap_j_kg * 1e-3
+    p_out = max(outlet_pressure_bar, 1e-6)
+    inv_t2 = (1.0 / t_k) - (r_kj_kgk / h_vap_kj_kg) * math.log(p_out / p_start)
+    t2_k = (1.0 / inv_t2) if inv_t2 > 0.0 else t_k
+    return max(t2_k - 273.15, -272.15)
+
+
 def flash_fraction(
     inlet_pressure_bar: float,
     outlet_pressure_bar: float,
@@ -178,7 +203,7 @@ def flash_fraction(
 ) -> float:
     """Estimate flashed vapor fraction for adiabatic flashing across a valve.
 
-    Uses Clausius-Clapeyron to estimate saturation temperature drop,
+    Uses integrated Clausius-Clapeyron to estimate saturation temperature drop,
     then energy balance: x = Cp_l * DeltaT_sat / h_fg.
     For subcooled liquid (P1 > Pv), flashing initiates at Pv.
 
@@ -203,12 +228,15 @@ def flash_fraction(
         return 0.0
     if h_vap_j_kg <= 0:
         return 0.0
-    t_k = inlet_temperature_c + 273.15
-    r_kj_kgk = max(gas_constant_kj_kgk, 0.01)
-    p_avg_bar = max((p_start + outlet_pressure_bar) / 2.0, 0.01)
-    dtdp = (r_kj_kgk * t_k * t_k) / (p_avg_bar * h_vap_j_kg * 1e-3)
-    delta_p_bar = p_start - outlet_pressure_bar
-    delta_t_sat = dtdp * delta_p_bar
+    t2_c = flash_outlet_temperature_c(
+        inlet_pressure_bar,
+        outlet_pressure_bar,
+        inlet_temperature_c,
+        h_vap_j_kg,
+        gas_constant_kj_kgk=gas_constant_kj_kgk,
+        vapor_pressure_bar=vapor_pressure_bar,
+    )
+    delta_t_sat = max(0.0, inlet_temperature_c - t2_c)
     x = liquid_cp_j_kgk * delta_t_sat / h_vap_j_kg
     return max(0.0, min(x, 1.0))
 

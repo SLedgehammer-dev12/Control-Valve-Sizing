@@ -16,7 +16,7 @@ ANSI_CLASS_AMBIENT_BAR: dict[str, float] = {
     "CL150": 19.6,
     "CL300": 51.1,
     "CL600": 102.1,
-    "CL900": 153.3,
+    "CL900": 153.2,
     "CL1500": 255.3,
     "CL2500": 425.5,
 }
@@ -64,7 +64,7 @@ ASME_B1634_RATINGS_BAR: dict[str, dict[str, list[float]]] = {
 
 
 def derated_mawp_bar(pressure_class: str, temperature_c: float, material_group: str = "WCB") -> float:
-    """Return derated Maximum Allowable Working Pressure [bar(a)] per ASME B16.34."""
+    """Return derated Maximum Allowable Working Pressure [bar(g)] per ASME B16.34."""
     mat = material_group.upper()
     if mat not in ASME_B1634_RATINGS_BAR:
         mat = "WCB"
@@ -141,7 +141,17 @@ def allowable_leakage_rate(
         rate_ml_min = 0.0005 * d_inch * dp_psi
         return {"class": "V", "test_fluid": "water", "rate_unit": "ml/min", "max_rate": rate_ml_min, "note": "0.0005 ml/dak/psi/inc sit"}
     if leakage_class == "VI":
-        bubbles = max(1, int(d_inch * 4))
+        fci_table = (
+            (1.0, 1),
+            (1.5, 2),
+            (2.0, 3),
+            (2.5, 4),
+            (3.0, 6),
+            (4.0, 11),
+            (6.0, 27),
+            (8.0, 45),
+        )
+        bubbles = 45 if d_inch >= 8.0 else next((b for d_lim, b in fci_table if d_inch <= d_lim), max(1, int(d_inch * 4)))
         rate_ml_min = bubbles * 0.15
         return {
             "class": "VI",
@@ -182,27 +192,48 @@ def build_valve_spec(
 ) -> dict[str, Any]:
     """Build a complete ASME B16.34 / IEC 60534-4 valve specification dictionary."""
     recommended_class = recommend_pressure_class(inlet_pressure_bar, temperature_c, material_group)
-    derated_mawp = derated_mawp_bar(recommended_class, temperature_c, material_group)
-    ambient_mawp = ANSI_CLASS_AMBIENT_BAR.get(recommended_class, 19.6)
+    mat_key = material_group.upper() if material_group.upper() in ASME_B1634_RATINGS_BAR else "WCB"
+    derated_mawp = derated_mawp_bar(recommended_class, temperature_c, mat_key)
+    cls_ratings = ASME_B1634_RATINGS_BAR[mat_key].get(recommended_class)
+    ambient_mawp = cls_ratings[1] if cls_ratings else ANSI_CLASS_AMBIENT_BAR.get(recommended_class, 19.6)
     derating_pct = ((derated_mawp / ambient_mawp) - 1.0) * 100.0 if ambient_mawp > 0 else 0.0
 
     recommended_leakage = recommend_leakage_class(service, is_choked or regime == "flashing")
     leakage_info = allowable_leakage_rate(rated_cv, recommended_leakage, port_diameter_mm, delta_p_bar)
 
+    rating_warnings: list[str] = []
+    if mat_key == "WCB" and float(temperature_c) < -29.0:
+        rating_warnings.append(
+            f"ASME B16.34/B31.3 MDMT uyarisi: WCB karbon celigi -29 °C altinda ({temperature_c:.1f} °C) kullanilamaz; LCB/CF8M seciniz."
+        )
+    if derated_mawp <= 0.0 or derated_mawp < float(inlet_pressure_bar):
+        rating_warnings.append(
+            f"ASME B16.34 sinir asimi: {mat_key} {recommended_class} MAWP ({derated_mawp:.1f} bar) "
+            f"calisma basincini ({inlet_pressure_bar:.1f} bar) {temperature_c:.1f} °C'de karsilamiyor; farkli malzeme (CF8M/WC6) seciniz."
+        )
+
     note = (
-        f"ASME B16.34 sinifi {temperature_c:.1f} °C calisma sicakligi ve {material_group} malzemesi bazinda "
+        f"ASME B16.34 sinifi {temperature_c:.1f} °C calisma sicakligi ve {mat_key} malzemesi bazinda "
         f"derate edilmistir (MAWP: {derated_mawp:.1f} bar). Fail-safe nihai karari HAZOP proses guvenlik analizine aittir."
     )
+    if rating_warnings:
+        note = f"{note} {' '.join(rating_warnings)}"
     return {
         "service": service,
         "inlet_pressure_bar": f"{inlet_pressure_bar:.2f}",
         "temperature_c": float(temperature_c),
-        "material_group": material_group,
-        "material_label": MATERIAL_GROUP_LABELS.get(material_group, material_group),
+        "material_group": mat_key,
+        "material_label": MATERIAL_GROUP_LABELS.get(mat_key, mat_key),
         "pressure_class_recommended": recommended_class,
         "derated_mawp_bar": round(derated_mawp, 2),
         "ambient_mawp_bar": round(ambient_mawp, 2),
         "temperature_derating_pct": round(derating_pct, 1),
+        "rating_adequate": bool(
+            derated_mawp >= float(inlet_pressure_bar)
+            and derated_mawp > 0.0
+            and not (mat_key == "WCB" and float(temperature_c) < -29.0)
+        ),
+        "rating_warnings": rating_warnings,
         "vendor_pressure_class": vendor_pressure_class or "bilinmiyor (temsili)",
         "leakage_class_recommended": recommended_leakage,
         "allowable_leakage": leakage_info,

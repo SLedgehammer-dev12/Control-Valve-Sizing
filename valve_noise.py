@@ -15,6 +15,10 @@ from fluids.control_valve import control_valve_noise_g_2011, control_valve_noise
 logger = logging.getLogger(__name__)
 
 
+def _estimate_pipe_wall_thickness_m(pipe_diameter_m: float) -> float:
+    return max(0.0025, min(0.025, 0.0028 + 0.028 * max(float(pipe_diameter_m), 0.015)))
+
+
 def predict_noise_liquid(
     flow_kg_s: float,
     inlet_pressure_pa: float,
@@ -27,7 +31,7 @@ def predict_noise_liquid(
     pipe_diameter_m: float,
     fl: float,
     fd: float,
-    pipe_wall_thickness_m: float = 0.006,
+    pipe_wall_thickness_m: float | None = None,
     xfz: float | None = None,
 ) -> float:
     """Predict liquid valve noise per IEC 60534-8-4:2015.
@@ -56,6 +60,7 @@ def predict_noise_liquid(
     """
     pv = vapor_pressure_pa if vapor_pressure_pa is not None else 0.0
     c = speed_of_sound_m_s if speed_of_sound_m_s is not None else 1400.0
+    t_wall = pipe_wall_thickness_m if pipe_wall_thickness_m is not None else _estimate_pipe_wall_thickness_m(pipe_diameter_m)
 
     return control_valve_noise_l_2015(
         m=flow_kg_s,  # type: ignore[arg-type]
@@ -69,7 +74,7 @@ def predict_noise_liquid(
         Di=pipe_diameter_m,
         FL=fl,
         Fd=fd,
-        t_pipe=pipe_wall_thickness_m,
+        t_pipe=t_wall,
         xFz=xfz,
     )
 
@@ -87,7 +92,7 @@ def predict_noise_gas(
     pipe_diameter_m: float,
     fd: float,
     fl: float,
-    pipe_wall_thickness_m: float = 0.006,
+    pipe_wall_thickness_m: float | None = None,
     flp: float | None = None,
     fp: float | None = None,
 ) -> float:
@@ -115,6 +120,7 @@ def predict_noise_gas(
     -------
     Sound pressure level [dB(A)] at 1 m downstream.
     """
+    t_wall = pipe_wall_thickness_m if pipe_wall_thickness_m is not None else _estimate_pipe_wall_thickness_m(pipe_diameter_m)
     return control_valve_noise_g_2011(
         m=flow_kg_s,
         P1=inlet_pressure_pa,
@@ -126,7 +132,7 @@ def predict_noise_gas(
         Kv=kv,
         d=valve_diameter_m,
         Di=pipe_diameter_m,
-        t_pipe=pipe_wall_thickness_m,
+        t_pipe=t_wall,
         Fd=fd,
         FL=fl,
         FLP=flp,

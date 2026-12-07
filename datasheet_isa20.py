@@ -181,8 +181,23 @@ def build_isa20_datasheet(
         temp_val = float(extra.get("temperature_c", 25.0))
         bonnet_type = recommend_bonnet_type(temp_val, service_type, fluid_name)
 
-    vel_val = sizing_result.get("velocity", {}).get("pipe_out_m_s")
-    dens_val = float(extra.get("density", 1000.0))
+    inter = sizing_result.get("intermediate_values", {}) or {}
+    p1_val = float(extra.get("p1", 5.0))
+    p2_val = float(extra.get("p2", 3.0))
+
+    vel_dict = sizing_result.get("velocity", {}) or {}
+    flashing_info = extra.get("flashing") if isinstance(extra.get("flashing"), dict) else None
+    if service_type == "liquid" and flashing_info and vel_dict.get("two_phase_out_m_s"):
+        vel_val = vel_dict.get("two_phase_out_m_s")
+        dens_val = float(flashing_info.get("rho_tp_kg_m3", extra.get("density", 1000.0)))
+    else:
+        vel_val = vel_dict.get("pipe_out_m_s")
+        dens_in = float(extra.get("density", 1000.0))
+        dens_val = (
+            max(dens_in * (p2_val / p1_val), 0.01)
+            if service_type in ("gas", "steam") and p1_val > 0 and p2_val > 0
+            else dens_in
+        )
     if vel_val:
         from safety_piping import check_erosional_velocity
 
@@ -194,17 +209,40 @@ def build_isa20_datasheet(
             )
 
     rated_cv = float(sizing_result.get("rated_cv", 0.0))
-    p1_val = float(extra.get("p1", 5.0))
-    p2_val = float(extra.get("p2", 3.0))
     if rated_cv > 0:
         from safety_piping import calc_wide_open_relief_capacity
+
+        relief_fluid_data: dict[str, Any] = dict(extra)
+        if service_type == "gas":
+            if "molecular_weight" not in relief_fluid_data and "density_or_mw" in extra:
+                relief_fluid_data["molecular_weight"] = extra["density_or_mw"]
+            if "z" not in relief_fluid_data and "Z" in inter:
+                relief_fluid_data["z"] = inter["Z"]
+            if "specific_heat_ratio" not in relief_fluid_data and "k" in inter:
+                relief_fluid_data["specific_heat_ratio"] = inter["k"]
+            if "xt" not in relief_fluid_data or relief_fluid_data["xt"] is None:
+                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xT") or 0.70
+        elif service_type == "steam":
+            if "density_kg_m3" not in relief_fluid_data and "density" in extra:
+                relief_fluid_data["density_kg_m3"] = extra["density"]
+            if "specific_heat_ratio" not in relief_fluid_data and "k" in inter:
+                relief_fluid_data["specific_heat_ratio"] = inter["k"]
+            if "xt" not in relief_fluid_data or relief_fluid_data["xt"] is None:
+                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xT") or 0.70
+        else:
+            if "vapor_pressure_bar_a" not in relief_fluid_data and "Pv_bar" in inter:
+                relief_fluid_data["vapor_pressure_bar_a"] = inter["Pv_bar"]
+            if "critical_pressure_bar_a" not in relief_fluid_data and "Pc_bar" in inter:
+                relief_fluid_data["critical_pressure_bar_a"] = inter["Pc_bar"]
+            if "fl" not in relief_fluid_data and "FL" in inter:
+                relief_fluid_data["fl"] = inter["FL"]
 
         relief_analysis = calc_wide_open_relief_capacity(
             service=service_type,
             rated_cv=rated_cv,
             inlet_pressure_bar_a=p1_val,
             relief_pressure_bar_a=p2_val * 1.1,
-            fluid_data=extra,
+            fluid_data=relief_fluid_data,
         )
         notes.append(
             f"API 520 Wide-Open Arıza Tahliye Kapasitesi (PSV Load): "
@@ -237,7 +275,12 @@ def build_isa20_datasheet(
         packing_type=packing_name,
         emission_standard=emiss_std,
         trim_type=severe_type,
-        trim_characteristic=sizing_result.get("valve_meta", {}).get("opening", "Equal Percentage"),
+        trim_characteristic=str(
+            extra.get("flow_characteristic")
+            or sizing_result.get("flow_characteristic")
+            or sizing_result.get("valve_meta", {}).get("characteristic")
+            or "Equal Percentage"
+        ),
         rated_cv=float(sizing_result.get("rated_cv", 0.0)),
         leakage_class=f"Class {leak_cls}",
         plug_material="316SS + Stellite 6 Kaplama",
@@ -247,7 +290,11 @@ def build_isa20_datasheet(
         actuator_model=act_model,
         fail_action=fail_safe,
         actuator_thrust_n=thrust_val,
-        air_supply_bar=4.0,
+        air_supply_bar=float(
+            getattr(act_sel.get("details"), "supply_bar", 4.0)
+            if isinstance(act_sel, dict)
+            else 4.0
+        ),
         positioner="Ak\u0131ll\u0131 Pozisyoner (Smart HART 4-20 mA)",
         cases=case_rows,
         engineering_notes=notes,

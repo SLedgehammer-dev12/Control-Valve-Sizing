@@ -99,7 +99,13 @@ def pipe_thermal_stress(delta_t_c: float, material: str) -> float:
     return stress_gpa * 1000.0
 
 
-def expansion_loop_length(length_m: float, delta_t_c: float, material: str, allowable_stress_mpa: float = 150.0) -> float:
+def expansion_loop_length(
+    length_m: float,
+    delta_t_c: float,
+    material: str,
+    allowable_stress_mpa: float = 150.0,
+    pipe_outer_diameter_mm: float = 100.0,
+) -> float:
     """Estimate required L-shaped expansion loop leg length.
 
     Simplified approach: L_loop = sqrt(3 * E * D * dL / S)
@@ -110,6 +116,7 @@ def expansion_loop_length(length_m: float, delta_t_c: float, material: str, allo
     delta_t_c : Temperature change [K] or [C]
     material : Material key
     allowable_stress_mpa : Allowable stress [MPa] (default 150 MPa)
+    pipe_outer_diameter_mm : Pipe outer diameter [mm] (default 100 mm)
 
     Returns
     -------
@@ -120,7 +127,7 @@ def expansion_loop_length(length_m: float, delta_t_c: float, material: str, allo
     if alpha is None or e_mod is None:
         raise KeyError(f"Bilinmeyen malzeme: {material}")
     delta_l = pipe_linear_expansion(length_m, delta_t_c, material) / 1000.0
-    d_outer = 0.1
+    d_outer = max(float(pipe_outer_diameter_mm), 1.0) / 1000.0
     s_pa = allowable_stress_mpa * 1e6
     e_pa = e_mod * 1e9
     if s_pa <= 0 or length_m <= 0:

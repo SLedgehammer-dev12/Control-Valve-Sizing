@@ -460,19 +460,32 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
         summary_box(x0 + 3 * (box_w + gap), y0, box_w, box_h, "Choked flow", "Yes" if choked else "No", not choked)
         pdf.set_y(y0 + box_h + 3)
 
-    def curve_chart() -> None:
-        """Draw the inherent characteristic curve with the operating point (fpdf2 primitives)."""
+    cached_chart: Any = None
+
+    def _get_chart() -> Any:
+        nonlocal cached_chart
+        if cached_chart is not None:
+            return cached_chart
         if float(result["rated_cv"]) <= 0:
-            return
+            return None
         try:
             from valve_curve import generate_characteristic_curve
 
-            chart = generate_characteristic_curve(
+            design_margin = max(float(result.get("design_margin_pct", 0.0)), 0.0)
+            design_cv = float(result["required_cv"]) * (1.0 + design_margin / 100.0)
+            cached_chart = generate_characteristic_curve(
                 rated_cv=float(result["rated_cv"]),
-                required_cv=float(result["required_cv"]),
+                required_cv=design_cv,
                 characteristic=str(result.get("flow_characteristic", "equal_percentage")),
             )
+            return cached_chart
         except Exception:
+            return None
+
+    def curve_chart() -> None:
+        """Draw the inherent characteristic curve with the operating point (fpdf2 primitives)."""
+        chart = _get_chart()
+        if chart is None:
             return
         heading("Valve Characteristic Curve")
         x0 = pdf.get_x()
@@ -489,7 +502,7 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
         for pct in (25.0, 50.0, 75.0):
             gx = x0 + pct / 100.0 * w
             pdf.line(gx, y0, gx, y0 + h)
-        ry = y0 + h - min(float(result["required_cv"]) / max_cv, 1.0) * h
+        ry = y0 + h - min(chart.operating_point.required_cv / max_cv, 1.0) * h
         pdf.set_draw_color(200, 60, 60)
         pdf.line(x0, ry, x0 + w, ry)
         pdf.set_draw_color(30, 80, 140)
@@ -516,17 +529,8 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
 
     def curve_table() -> None:
         """Önemli açıklık noktalarında Cv/Kv değerlerini tabloyla gösterir."""
-        try:
-            from valve_curve import generate_characteristic_curve
-
-            chart = generate_characteristic_curve(
-                rated_cv=float(result["rated_cv"]),
-                required_cv=float(result["required_cv"]),
-                characteristic=str(result.get("flow_characteristic", "equal_percentage")),
-            )
-        except Exception:
-            return
-        if float(result["rated_cv"]) <= 0 or not chart.points:
+        chart = _get_chart()
+        if chart is None or not chart.points:
             return
         heading("Characteristic Curve Values")
         # 25/50/75/100% noktalarını seç
@@ -652,7 +656,9 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
     if result.get("trim_guidance"):
         heading("Trim Guidance (est.)")
         for item in result["trim_guidance"]:
-            pdf.cell(0, 5, f"- {_pdf_safe(item)}", ln=1)  # type: ignore[arg-type]
+            pdf.set_x(pdf.l_margin)
+            pdf.multi_cell(0, 5, f"- {_pdf_safe(item)}")  # type: ignore[arg-type]
+        pdf.set_x(pdf.l_margin)
         para("Note: heuristic guidance; final trim selection requires vendor confirmation.")
 
     if result.get("warning"):
@@ -672,7 +678,8 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
 
     heading("Equations")
     for eq in result.get("equations", []):
-        pdf.cell(0, 5, f"- {_pdf_safe(eq)}", ln=1)  # type: ignore[arg-type]
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 5, f"- {_pdf_safe(eq)}")  # type: ignore[arg-type]
 
     heading("Intermediate Values")
     for key, value in result.get("intermediate_values", {}).items():
@@ -683,12 +690,15 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
 
     heading("Method Notes")
     for item in result.get("method_panel", []):
-        pdf.cell(0, 5, f"- {_pdf_safe(item)}", ln=1)  # type: ignore[arg-type]
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 5, f"- {_pdf_safe(item)}")  # type: ignore[arg-type]
 
     heading("Sources")
     for source in result.get("sources", []):
-        pdf.cell(0, 5, f"- {_pdf_safe(source['title'])}: {source['url']}", ln=1)  # type: ignore[arg-type]
-        pdf.cell(0, 5, f"  Note: {_pdf_safe(source['note'])}", ln=1)  # type: ignore[arg-type]
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 5, f"- {_pdf_safe(source['title'])}: {source['url']}")  # type: ignore[arg-type]
+        pdf.set_x(pdf.l_margin)
+        pdf.multi_cell(0, 5, f"  Note: {_pdf_safe(source['note'])}")  # type: ignore[arg-type]
 
     if result.get("valve_meta"):
         heading("Vendor Data")

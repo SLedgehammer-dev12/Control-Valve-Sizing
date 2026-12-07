@@ -177,8 +177,8 @@
                 <button type="button" class="chip-btn" data-cat="cryo">❄️ Kriyojenik</button>
               </div>
               <div class="preset-search-box">
-                <input type="text" id="liquid-preset-filter" placeholder="🔍 Preset filtrele (örn. su, amonyak, propan)..." class="filter-input">
-                <select id="liquid-preset" aria-describedby="liquid-preset-note"></select>
+                <input type="text" id="liquid-preset-filter" aria-label="Sıvı preset filtrele" placeholder="🔍 Preset filtrele (örn. su, amonyak, propan)..." class="filter-input">
+                <select id="liquid-preset" aria-label="Sıvı akışkan seçimi" aria-describedby="liquid-preset-note"></select>
               </div>
             </div>
             <div class="thermo-grid">
@@ -299,8 +299,8 @@
                 <button type="button" class="chip-btn" data-cat="co2_spec">🏭 CO2 & LPG</button>
               </div>
               <div class="preset-search-box">
-                <input type="text" id="gas-preset-filter" placeholder="🔍 Gaz filtrele (örn. metan, argon, hava)..." class="filter-input">
-                <select id="gas-preset"></select>
+                <input type="text" id="gas-preset-filter" aria-label="Gaz preset filtrele" placeholder="🔍 Gaz filtrele (örn. metan, argon, hava)..." class="filter-input">
+                <select id="gas-preset" aria-label="Gaz akışkan seçimi"></select>
               </div>
             </div>
             <div class="gas-model-row">
@@ -553,7 +553,7 @@
             </div>
           </div>
           <div class="result-summary" id="result-summary"></div>
-          <div id="warnings"></div>
+          <div id="warnings" role="region" aria-live="polite" aria-label="Mühendislik uyarıları"></div>
 
           <!-- Comprehensive Engineering Diagnostics Grid -->
           <div class="diagnostics-grid" id="diagnostics-grid">
@@ -683,7 +683,7 @@
             <div class="surface-axis-guide">
               <span class="axis-tag axis-x"><b>X:</b> Vana Açıklığı (%0 - %100)</span>
               <span class="axis-tag axis-y"><b>Y:</b> Bağıl Debi (%0 - %100)</span>
-              <span class="axis-tag axis-z"><b>Z:</b> Vana Otoritesi N (0.1 - 1.0)</span>
+              <span class="axis-tag axis-z"><b>Z:</b> Vana Otoritesi PR (0.05 - 1.0)</span>
             </div>
             <div class="surface-legend">
               <span><i class="swatch flow-low"></i>Düşük debi</span>

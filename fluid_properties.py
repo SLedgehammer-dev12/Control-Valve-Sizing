@@ -977,13 +977,7 @@ def _ideal_gas_fallback(fluid: str, pressure_bar_a: float, temperature_c: float)
 
 
 @lru_cache(maxsize=256)
-def get_pure_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: float) -> dict[str, float]:
-    """Return fluid state with cascade: CoolProp → thermo → chemicals → ideal gas.
-
-    Output keys match the original CoolProp-only function:
-    density_kg_m3, vapor_pressure_bar_a, viscosity_pa_s, cp_j_kgk, cv_j_kgk,
-    z, molecular_weight, critical_pressure_bar_a, specific_heat_ratio.
-    """
+def _get_pure_fluid_state_cached(fluid: str, pressure_bar_a: float, temperature_c: float) -> tuple[tuple[str, float], ...]:
     p_pa = pressure_bar_a * 1e5
     t_k = temperature_c + 273.15
 
@@ -993,25 +987,39 @@ def get_pure_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: float
         except Exception:
             vp = 0.0
         d = CP.PropsSI("D", "P", p_pa, "T", t_k, fluid)
-        mu = CP.PropsSI("V", "P", p_pa, "T", t_k, fluid)
+        try:
+            mu = CP.PropsSI("V", "P", p_pa, "T", t_k, fluid)
+        except Exception:
+            mu = _gas_viscosity_fallback(t_k)
         cp = CP.PropsSI("C", "P", p_pa, "T", t_k, fluid)
         cv = CP.PropsSI("O", "P", p_pa, "T", t_k, fluid)
         z = CP.PropsSI("Z", "P", p_pa, "T", t_k, fluid)
         mw = CP.PropsSI("M", fluid) * 1000.0
         pc = CP.PropsSI("PCRIT", fluid) / 1e5
-        return {
-            "density_kg_m3": d,
-            "vapor_pressure_bar_a": vp,
-            "viscosity_pa_s": mu,
-            "cp_j_kgk": cp,
-            "cv_j_kgk": cv,
-            "z": z if (z is not None and math.isfinite(z) and z > 0.01) else 1.0,
-            "molecular_weight": mw,
-            "critical_pressure_bar_a": pc,
-            "specific_heat_ratio": (cp / cv) if (cv and cv > 0 and math.isfinite(cp / cv) and 1.0 <= cp / cv <= 3.0) else 1.4,
-        }
+        return tuple(
+            {
+                "density_kg_m3": d,
+                "vapor_pressure_bar_a": vp,
+                "viscosity_pa_s": mu,
+                "cp_j_kgk": cp,
+                "cv_j_kgk": cv,
+                "z": z if (z is not None and math.isfinite(z) and z > 0.01) else 1.0,
+                "molecular_weight": mw,
+                "critical_pressure_bar_a": pc,
+                "specific_heat_ratio": (cp / cv) if (cv and cv > 0 and math.isfinite(cp / cv) and 1.0 <= cp / cv <= 3.0) else 1.4,
+            }.items()
+        )
     except Exception:
         pass
+
+    chem_props = _safe_chemical_props(fluid) if _HAS_CHEMICALS else None
+    pc_bar_fallback = (float(chem_props["pc_pa"]) / 1e5) if (chem_props and chem_props.get("pc_pa")) else 0.0
+    vp_bar_fallback = 0.0
+    if _HAS_CHEMICALS:
+        with contextlib.suppress(Exception):
+            vp_val = get_chemical_vapor_pressure_bar_a(fluid, temperature_c)
+            if vp_val is not None and math.isfinite(vp_val) and vp_val >= 0.0:
+                vp_bar_fallback = float(vp_val)
 
     thermo_state = get_thermo_fluid_state(fluid, pressure_bar_a, temperature_c)
     if thermo_state is not None:
@@ -1020,36 +1028,59 @@ def get_pure_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: float
         mw = thermo_state["molecular_weight"]
         cp_j = thermo_state["cp_j_kgk"]
         z = thermo_state["z"]
-        return {
-            "density_kg_m3": rho,
-            "vapor_pressure_bar_a": 0.0,
-            "viscosity_pa_s": mu,
-            "cp_j_kgk": cp_j,
-            "cv_j_kgk": cp_j / 1.4,
-            "z": z,
-            "molecular_weight": mw,
-            "critical_pressure_bar_a": 0.0,
-            "specific_heat_ratio": 1.4,
-        }
+        return tuple(
+            {
+                "density_kg_m3": rho,
+                "vapor_pressure_bar_a": vp_bar_fallback,
+                "viscosity_pa_s": mu,
+                "cp_j_kgk": cp_j,
+                "cv_j_kgk": cp_j / 1.4,
+                "z": z,
+                "molecular_weight": mw,
+                "critical_pressure_bar_a": pc_bar_fallback,
+                "specific_heat_ratio": 1.4,
+            }.items()
+        )
 
     chems_state = _evaluate_chemicals_state(fluid, pressure_bar_a, temperature_c)
     if chems_state is not None:
         rho = chems_state["density_kg_m3"]
         mw = chems_state["molecular_weight"]
         z = chems_state["z"]
-        return {
-            "density_kg_m3": rho,
-            "vapor_pressure_bar_a": 0.0,
-            "viscosity_pa_s": _gas_viscosity_fallback(t_k),
-            "cp_j_kgk": 1000.0,
-            "cv_j_kgk": 714.0,
-            "z": z,
-            "molecular_weight": mw,
-            "critical_pressure_bar_a": 0.0,
-            "specific_heat_ratio": 1.4,
-        }
+        return tuple(
+            {
+                "density_kg_m3": rho,
+                "vapor_pressure_bar_a": vp_bar_fallback,
+                "viscosity_pa_s": _gas_viscosity_fallback(t_k),
+                "cp_j_kgk": 1000.0,
+                "cv_j_kgk": 714.0,
+                "z": z,
+                "molecular_weight": mw,
+                "critical_pressure_bar_a": pc_bar_fallback,
+                "specific_heat_ratio": 1.4,
+            }.items()
+        )
 
-    return _ideal_gas_fallback(fluid, pressure_bar_a, temperature_c)
+    fallback = _ideal_gas_fallback(fluid, pressure_bar_a, temperature_c)
+    if pc_bar_fallback > 0.0:
+        fallback["critical_pressure_bar_a"] = pc_bar_fallback
+    if vp_bar_fallback > 0.0:
+        fallback["vapor_pressure_bar_a"] = vp_bar_fallback
+    return tuple(fallback.items())
+
+
+def get_pure_fluid_state(fluid: str, pressure_bar_a: float, temperature_c: float) -> dict[str, float]:
+    """Return fluid state with cascade: CoolProp → thermo → chemicals → ideal gas.
+
+    Output keys match the original CoolProp-only function:
+    density_kg_m3, vapor_pressure_bar_a, viscosity_pa_s, cp_j_kgk, cv_j_kgk,
+    z, molecular_weight, critical_pressure_bar_a, specific_heat_ratio.
+    """
+    return dict(_get_pure_fluid_state_cached(fluid, pressure_bar_a, temperature_c))
+
+
+get_pure_fluid_state.cache_clear = _get_pure_fluid_state_cached.cache_clear  # type: ignore[attr-defined]
+get_pure_fluid_state.cache_info = _get_pure_fluid_state_cached.cache_info  # type: ignore[attr-defined]
 
 
 def get_liquid_preset(name: str) -> dict[str, Any]:
@@ -1080,9 +1111,11 @@ def _evaluate_liquid_preset_cached(name: str, p_rounded: float, t_rounded: float
             vp = float(CP.PropsSI("P", "T", t_rounded + 273.15, "Q", 0, fluid) / 1e5)
             result["vapor_pressure_bar_a"] = vp
         phase = _phase_name(int(CP.PropsSI("PHASE", "P", p_rounded * 1e5, "T", t_rounded + 273.15, fluid)))
-        if phase not in {"liquid", "supercritical_liquid"}:
+        if phase not in {"liquid", "supercritical_liquid", "supercritical"}:
             result["warning"] = "Seçilen P/T'de akışkan sıvı fazında değil; preset sabit değerleri kullanıldı."
             return tuple(result.items())
+        if phase == "supercritical":
+            result["warning"] = "Akışkan süperkritik bölgede (P > Pc, T > Tc); CoolProp süperkritik özellikleri kullanıldı."
         state = get_pure_fluid_state(fluid, p_rounded, t_rounded)
         result.update(
             density_kg_m3=state["density_kg_m3"],
@@ -1138,6 +1171,26 @@ def evaluate_steam_state(pressure_bar_a: float, temperature_c: float) -> dict[st
     warnings: list[str] = []
 
     suggested_action = None
+    if float(pressure_bar_a) >= 220.64:
+        phase = "supercritical"
+        phase_label = f"Süperkritik Su/Buhar (P = {pressure_bar_a:.1f} bar ≥ Pc)"
+        warnings.append(
+            "Süperkritik basınç (P ≥ 220.64 bar): Faz sınırı yoktur; yüksek basınç/sıcaklık için alaşımlı gövde (WC6/F91) değerlendirilmelidir."
+        )
+        return {
+            "phase": phase,
+            "phase_label": phase_label,
+            "phase_label_tr": phase_label,
+            "t_sat_c": t_sat,
+            "delta_t_superheat": delta_t_sh,
+            "is_wet": False,
+            "is_subcooled_liquid": False,
+            "is_superheated": True,
+            "is_phase_mismatch": False,
+            "warnings": warnings,
+            "suggested_action": None,
+        }
+
     if delta_t_sh > 2.0:
         phase = "superheated"
         phase_label = f"Kızgın Buhar (ΔT = +{delta_t_sh:.1f} °C)"

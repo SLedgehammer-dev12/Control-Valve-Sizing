@@ -638,7 +638,8 @@ def test_valve_mesh_rounds_and_rejects_out_of_range() -> None:
     assert client.get("/api/valve-mesh?dn=50.4").json()["dn_mm"] == 50
     assert client.get("/api/valve-mesh?dn=50.6").json()["dn_mm"] == 51
     assert client.get("/api/valve-mesh?dn=14").status_code in {400, 422}
-    assert client.get("/api/valve-mesh?dn=601").status_code in {400, 422}
+    assert client.get("/api/valve-mesh?dn=700").status_code == 200
+    assert client.get("/api/valve-mesh?dn=1001").status_code in {400, 422}
 
 
 def test_webapp_status_and_error_are_live_regions() -> None:

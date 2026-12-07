@@ -278,6 +278,18 @@ def _vendor_meta(vendor_key: str) -> dict:
     return get_vendor_definition(vendor_key).to_meta()
 
 
+def _pressure_min_value(pres_unit: str) -> float:
+    if pres_unit.endswith("_g"):
+        if pres_unit.startswith("psi"):
+            return -14.69
+        if pres_unit.startswith("kPa"):
+            return -101.325
+        if pres_unit.startswith("MPa"):
+            return -0.1013
+        return -1.013
+    return 0.001
+
+
 @st.cache_data(show_spinner=False)
 def _cv_margin_surface(
     required_cv: float,
@@ -292,20 +304,25 @@ def _cv_margin_surface(
     pipe_in: float,
     pipe_out: float,
     characteristic: str,
+    base_flow_m3h: float | None = None,
 ) -> tuple[list[int], list[float], list[list[float]]]:
     """Compute the required-Cv margin surface once per unique input set."""
     openings = list(range(0, 101, 5))
     margins = [0.0, 0.1, 0.15, 0.2, 0.25, 0.3]
+    q_ref = float(base_flow_m3h) if (base_flow_m3h is not None and base_flow_m3h > 0) else None
     z: list[list[float]] = []
     for margin_val in margins:
         row: list[float] = []
         for pct_val in openings:
             margin_factor = 1.0 + margin_val
             flow_factor = pct_val / 100.0
+            if q_ref is None:
+                row.append(float(required_cv) * margin_factor * max(0.1, flow_factor))
+                continue
             try:
                 r = size_liquid_valve(
                     LiquidSizingInput(
-                        flow_m3h=float(required_cv) * margin_factor * max(0.1, flow_factor),
+                        flow_m3h=q_ref * margin_factor * max(0.1, flow_factor),
                         inlet_pressure_bar_a=p1,
                         outlet_pressure_bar_a=p2,
                         density_kg_m3=density,
@@ -924,7 +941,7 @@ def render_liquid_section(vendor_key: str) -> tuple[dict | None, dict]:
         temperature_c = temperature_to_c(c1.number_input(f"Sicaklik [{temp_label}]", key="liquid_temp_c", step=1.0), temp_unit)
         tooltip_label("Giris Basinci (P1)", "Vana giris mutlak basinci. Kavitasyon ve choked flow hesaplamalarinda kullanilir.")
         inlet_pressure = pressure_to_bar_a(
-            c2.number_input(f"Giris P [{pres_label}]", key="liquid_p1", min_value=0.001, step=0.1), pres_unit
+            c2.number_input(f"Giris P [{pres_label}]", key="liquid_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
 
         density_default = st.session_state.liquid_density
@@ -1000,7 +1017,7 @@ def render_liquid_section(vendor_key: str) -> tuple[dict | None, dict]:
     flow_m3h = liquid_flow_to_m3h(flow_value, flow_unit, density_kg_m3=density)
     tooltip_label("Cikis Basinci (P2)", "Vana cikis mutlak basinci. Delta P ve choked flow hesaplamada kullanilir.")
     outlet_pressure = pressure_to_bar_a(
-        p2.number_input(f"Cikis P [{pres_label}]", key="liquid_p2", min_value=0.001, step=0.1), pres_unit
+        p2.number_input(f"Cikis P [{pres_label}]", key="liquid_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
     )
     tooltip_label("Hat Giris Capi", "Vana giris boru capi. Reducer etkisi (FP) hesaplamada kullanilir.")
     pipe_in_mm = d1.number_input("Hat giris capi [mm]", key="liquid_pipe_in_mm", min_value=1.0, step=1.0)
@@ -1121,11 +1138,11 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
         temperature_c = temperature_to_c(c2.number_input(f"Sicaklik [{temp_label}]", key="gas_temp_c", step=1.0), temp_unit)
         tooltip_label("Giris Basinci (P1)", "Gaz giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.")
         inlet_pressure = pressure_to_bar_a(
-            c3.number_input(f"Giris P [{pres_label}]", key="gas_p1", min_value=0.001, step=0.1), pres_unit
+            c3.number_input(f"Giris P [{pres_label}]", key="gas_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
         tooltip_label("Cikis Basinci (P2)", "Gaz cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.")
         outlet_pressure = pressure_to_bar_a(
-            c4.number_input(f"Cikis P [{pres_label}]", key="gas_p2", min_value=0.001, step=0.1), pres_unit
+            c4.number_input(f"Cikis P [{pres_label}]", key="gas_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
         tooltip_label("Debi", "Gaz hacimsel debi (nm3h). Gerekli Cv hesaplamanin temel parametresidir.")
         flow_value = st.number_input(f"Debi [{flow_label}]", key="gas_flow_nm3h", min_value=0.0001, step=10.0)
@@ -1179,7 +1196,7 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
 
     vendor = get_vendor_definition(vendor_key)
     st.caption(f"Vendor representative data: {vendor.vendor} / {vendor.style}, xT={vendor.xt}, Fd={vendor.fd}")
-    tooltip_label("xT (Liquid Pressure Drop Ratio Factor)", "Gaz icin kritik debi orani faktoru. Choked flow "
+    tooltip_label("xT (Pressure Drop Ratio Factor)", "Gaz icin kritik debi orani faktoru. Choked flow "
         "baslangic noktasini belirler. Tipik deger 0.6-0.7.")
     tooltip_label("Fd (Valve Style Modifier)", "Vana stilligi duzeltme katsayisi. Globe vanalar icin "
         "1.0 dir.")
@@ -1314,11 +1331,11 @@ def render_steam_section(vendor_key: str) -> tuple[dict | None, dict]:
         temperature_c = temperature_to_c(c2.number_input(f"Sicaklik [{temp_label}]", key="steam_temp_c", step=1.0), temp_unit)
         tooltip_label("Giris Basinci (P1)", "Buhar giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.")
         inlet_pressure = pressure_to_bar_a(
-            c3.number_input(f"Giris P [{pres_label}]", key="steam_p1", min_value=0.001, step=0.1), pres_unit
+            c3.number_input(f"Giris P [{pres_label}]", key="steam_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
         tooltip_label("Cikis Basinci (P2)", "Buhar cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.")
         outlet_pressure = pressure_to_bar_a(
-            c4.number_input(f"Cikis P [{pres_label}]", key="steam_p2", min_value=0.001, step=0.1), pres_unit
+            c4.number_input(f"Cikis P [{pres_label}]", key="steam_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
 
     from fluid_properties import evaluate_steam_state, get_saturated_steam_temperature
@@ -1335,7 +1352,7 @@ def render_steam_section(vendor_key: str) -> tuple[dict | None, dict]:
 
     vendor = get_vendor_definition(vendor_key)
     st.caption(f"Vendor representative data: {vendor.vendor} / {vendor.style}, xT={vendor.xt}")
-    tooltip_label("xT (Liquid Pressure Drop Ratio Factor)", "Buhar icin kritik debi orani faktoru. Choked flow "
+    tooltip_label("xT (Pressure Drop Ratio Factor)", "Buhar icin kritik debi orani faktoru. Choked flow "
         "baslangic noktasini belirler. Tipik deger 0.7-0.72.")
 
     gamma = 1.30
@@ -1522,6 +1539,7 @@ def main() -> None:
 
     /* Tooltip styles */
     .tooltip-container {
+        position: relative;
         display: inline-flex;
         align-items: center;
         gap: 4px;
@@ -1558,7 +1576,8 @@ def main() -> None:
         white-space: pre-wrap;
     }
 
-    .tooltip-container:hover .tooltip-content {
+    .tooltip-container:hover .tooltip-content,
+    .tooltip-container:focus-within .tooltip-content {
         visibility: visible;
     }
 

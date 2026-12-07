@@ -224,7 +224,10 @@ class ValveSizingApp:
             self._var_defaults[f"input:{key}"] = var.get()
 
         # Klavye kısayolları: Enter = Hesapla, Esc = Varsayılana Sıfırla
-        self.root.bind("<Return>", lambda _event: self._calculate())
+        self.root.bind(
+            "<Return>",
+            lambda event: None if event.widget is getattr(self, "gas_composition_text", None) else self._calculate(),
+        )
         self.root.bind(
             "<Escape>",
             lambda _event: (
@@ -790,7 +793,14 @@ class ValveSizingApp:
         )
         self.gas_composition_text = tk.Text(parent, height=4, width=18)
         self.gas_composition_text.grid(row=row, column=1, sticky="ew", padx=10, pady=8)
-        self.gas_composition_text.bind("<KeyRelease>", lambda _e: self._update_gas_properties())
+        self._gas_prop_timer: str | None = None
+        def _schedule_gas_properties(*_args) -> None:
+            if self._gas_prop_timer is not None:
+                with contextlib.suppress(tk.TclError):
+                    self.root.after_cancel(self._gas_prop_timer)
+            self._gas_prop_timer = self.root.after(250, self._update_gas_properties)
+
+        self.gas_composition_text.bind("<KeyRelease>", _schedule_gas_properties)
         self.gas_composition_text.grid_remove() # Initially hidden
         row += 1
 
@@ -801,11 +811,11 @@ class ValveSizingApp:
                     self.gas_composition_text.grid()
                 else:
                     self.gas_composition_text.grid_remove()
-            self._update_gas_properties()
+            _schedule_gas_properties()
 
         self.inputs["gas_composition"].trace_add("write", _on_gas_composition_change)
-        self.inputs["gas_p1"].trace_add("write", lambda *_args: self._update_gas_properties())
-        self.inputs["gas_temp_c"].trace_add("write", lambda *_args: self._update_gas_properties())
+        self.inputs["gas_p1"].trace_add("write", _schedule_gas_properties)
+        self.inputs["gas_temp_c"].trace_add("write", _schedule_gas_properties)
 
         # Add calculated Z display
         ttk.Label(parent, text="Z (Hesaplanan)").grid(row=row, column=0, sticky="w", padx=10, pady=8)
@@ -1009,15 +1019,19 @@ class ValveSizingApp:
             is_liquid = svc == "liquid"
             is_gas = svc == "gas"
             is_steam = svc == "steam"
-            for child in self.liquid_frame.winfo_children():
-                with contextlib.suppress(tk.TclError):
-                    child.configure(state="normal" if is_liquid else "disabled")  # type: ignore[call-overload,call-arg]
-            for child in self.gas_frame.winfo_children():
-                with contextlib.suppress(tk.TclError):
-                    child.configure(state="normal" if is_gas else "disabled")  # type: ignore[call-overload,call-arg]
-            for child in self.steam_frame.winfo_children():
-                with contextlib.suppress(tk.TclError):
-                    child.configure(state="normal" if is_steam else "disabled")  # type: ignore[call-overload,call-arg]
+            def _set_frame_state(frame: tk.Widget, active: bool) -> None:
+                for child in frame.winfo_children():
+                    with contextlib.suppress(tk.TclError):
+                        if not active:
+                            child.configure(state="disabled")  # type: ignore[call-overload,call-arg]
+                        elif isinstance(child, ttk.Combobox) or child is getattr(self, "gas_mw_entry", None):
+                            child.configure(state="readonly")  # type: ignore[call-overload,call-arg]
+                        else:
+                            child.configure(state="normal")  # type: ignore[call-overload,call-arg]
+
+            _set_frame_state(self.liquid_frame, is_liquid)
+            _set_frame_state(self.gas_frame, is_gas)
+            _set_frame_state(self.steam_frame, is_steam)
         finally:
             self._syncing_service = False
 
@@ -2674,6 +2688,12 @@ class ValveSizingApp:
         payload["liquid_source"] = self.liquid_source.get()
         payload["gas_model"] = self._gas_model_key()
         payload["liquid_preset_label"] = self.liquid_preset_label.get()
+        if hasattr(self, "design_margin"):
+            payload["design_margin"] = self.design_margin.get()
+        if hasattr(self, "flow_characteristic"):
+            payload["flow_characteristic"] = self.flow_characteristic.get()
+        if getattr(self, "gas_composition_text", None) is not None:
+            payload["gas_composition_text"] = self.gas_composition_text.get("1.0", "end").strip()
         for prefix in ("liquid", "gas", "steam"):
             payload[f"{prefix}_temp_unit"] = getattr(self, f"{prefix}_temp_unit").get()
             payload[f"{prefix}_pres_unit"] = getattr(self, f"{prefix}_pres_unit").get()
@@ -2715,8 +2735,16 @@ class ValveSizingApp:
                     with contextlib.suppress(tk.TclError, ValueError):
                         self.inputs[key].set(value)
             self.service_type.set(service)
-            if "vendor_key" in data:
+            if "vendor_key" in data and data["vendor_key"] in get_vendor_options():
                 self.vendor_key.set(data["vendor_key"])
+            if "design_margin" in data and hasattr(self, "design_margin"):
+                with contextlib.suppress(tk.TclError, ValueError):
+                    self.design_margin.set(float(data["design_margin"]))
+            if "flow_characteristic" in data and hasattr(self, "flow_characteristic"):
+                self.flow_characteristic.set(str(data["flow_characteristic"]))
+            if "gas_composition_text" in data and getattr(self, "gas_composition_text", None) is not None:
+                self.gas_composition_text.delete("1.0", "end")
+                self.gas_composition_text.insert("1.0", str(data["gas_composition_text"]))
             if "liquid_source" in data:
                 self.liquid_source.set(data["liquid_source"])
             if "gas_model" in data:

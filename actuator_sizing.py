@@ -167,19 +167,24 @@ def total_required_thrust(
     stem_diameter_mm: float = 12.0,
     seat_diameter_mm: float | None = None,
     packing_friction_n_m: float = 500.0,
+    seat_load_n_mm: float = 0.0,
+    safety_factor: float = 1.0,
 ) -> dict[str, float]:
     """Calculate total required thrust with all components.
 
     Returns
     -------
-    dict with keys: unbalance_n, shutoff_n, packing_n, total_n.
+    dict with keys: unbalance_n, shutoff_n, packing_n, seat_n, total_n.
     """
     unbalance = required_thrust_unbalance(port_diameter_mm, inlet_pressure_bar, outlet_pressure_bar, seat_diameter_mm)
     packing = required_thrust_packing(stem_diameter_mm, packing_friction_n_m)
     shutoff = required_thrust_shutoff(port_diameter_mm, shutoff_pressure_bar, seat_diameter_mm) if shutoff_pressure_bar else 0.0
+    d_seat = seat_diameter_mm if seat_diameter_mm is not None else port_diameter_mm
+    seat_n = pi * max(d_seat, 0.0) * max(seat_load_n_mm, 0.0)
     pressure_thrust = max(unbalance, shutoff)
-    total = pressure_thrust + packing
-    return {"unbalance_n": unbalance, "shutoff_n": shutoff, "packing_n": packing, "total_n": total}
+    sf = max(float(safety_factor), 1.0)
+    total = (pressure_thrust + packing + seat_n) * sf
+    return {"unbalance_n": unbalance, "shutoff_n": shutoff, "packing_n": packing, "seat_n": seat_n, "total_n": total}
 
 
 def select_actuator(

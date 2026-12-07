@@ -130,9 +130,9 @@ def calc_wide_open_relief_capacity(
 
     if srv == "liquid":
         sg = max(float(data.get("specific_gravity", 1.0)), 0.01)
-        pv = max(float(data.get("vapor_pressure_bar_a", 0.023)), 0.0)
-        pc = float(data.get("critical_pressure_bar_a", 0.0))
-        fl = max(float(data.get("fl", 0.90)), 0.1)
+        pv = max(float(data.get("vapor_pressure_bar_a", data.get("pv", 0.023))), 0.0)
+        pc = float(data.get("critical_pressure_bar_a", data.get("pc", 0.0)))
+        fl = max(float(data.get("fl", data.get("FL", 0.90))), 0.1)
         ff = (0.96 - 0.28 * math.sqrt(max(pv / pc, 0.0))) if pc > 0 else 0.96
         dp_max = (fl ** 2) * (p1 - ff * pv)
         if dp_max <= 0:
@@ -153,12 +153,12 @@ def calc_wide_open_relief_capacity(
         )
 
     elif srv == "gas":
-        mw = max(float(data.get("molecular_weight", 28.96)), 1.0)
-        t_c = float(data.get("temperature_c", 20.0))
-        t_k = t_c + 273.15
-        z = max(float(data.get("z", 1.0)), 0.1)
-        k = max(float(data.get("specific_heat_ratio", 1.40)), 1.01)
-        xt = max(float(data.get("xt", 0.70)), 0.1)
+        mw = max(float(data.get("molecular_weight") or data.get("density_or_mw") or 28.96), 1.0)
+        t_c = float(data.get("temperature_c") if data.get("temperature_c") is not None else 20.0)
+        t_k = max(t_c + 273.15, 1.0)
+        z = max(float(data.get("z") or data.get("Z") or 1.0), 0.1)
+        k = max(float(data.get("specific_heat_ratio") or data.get("k") or 1.40), 1.01)
+        xt = max(float(data.get("xt") or data.get("xtp") or 0.70), 0.1)
         fk = k / 1.40
         xt_actual = xt * fk
         x = dp / p1
@@ -179,9 +179,9 @@ def calc_wide_open_relief_capacity(
         )
 
     else:
-        rho = max(float(data.get("density_kg_m3", 5.0)), 0.01)
-        k = max(float(data.get("specific_heat_ratio", 1.30)), 1.01)
-        xt = max(float(data.get("xt", 0.70)), 0.1)
+        rho = max(float(data.get("density_kg_m3") or data.get("density") or 5.0), 0.01)
+        k = max(float(data.get("specific_heat_ratio") or data.get("k") or 1.30), 1.01)
+        xt = max(float(data.get("xt") or data.get("xtp") or 0.70), 0.1)
         fk = k / 1.40
         xt_actual = xt * fk
         x = dp / p1

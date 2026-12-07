@@ -23,6 +23,7 @@ from trim_guidance import recommend_trim
 from two_phase import cavitation_index as _iec_cavitation_index
 from two_phase import (
     flash_fraction,
+    flash_outlet_temperature_c,
     flashing_cv_estimate,
     two_phase_density_homogeneous,
     vapor_density_ideal_gas,
@@ -313,12 +314,18 @@ def api_14e_erosion_velocity(rho_mix_kg_m3: float, continuous: bool = True) -> f
     return c / math.sqrt(rho)
 
 
-def speed_of_sound_m_s(specific_heat_ratio: float, temperature_k: float, molecular_weight: float) -> float:
-    """Ideal-gas speed of sound [m/s]; c = sqrt(k * R_specific * T)."""
+def speed_of_sound_m_s(
+    specific_heat_ratio: float,
+    temperature_k: float,
+    molecular_weight: float,
+    z: float = 1.0,
+) -> float:
+    """Real-gas speed of sound [m/s]; c = sqrt(k * Z * R_specific * T)."""
     k = _require_positive("Isi kapasite orani", specific_heat_ratio)
     t = _require_positive("Sicaklik", temperature_k)
     mw = _require_positive("Molekuler agirlik", molecular_weight)
-    return math.sqrt(k * 8314.0 * t / mw)
+    z_val = _require_positive("Sikistirilabilirlik", z)
+    return math.sqrt(k * z_val * 8314.0 * t / mw)
 
 
 def _diameter_mm_to_m(value: float | None, fallback_mm: int) -> float:
@@ -397,11 +404,14 @@ def _predict_actuator_thrust(
 ) -> dict[str, float] | None:
     """Estimate actuator thrust requirement. Returns None on failure."""
     try:
+        shutoff_dp = max(float(inlet_pressure_bar) - 1.01325, float(inlet_pressure_bar) - float(outlet_pressure_bar), 0.1)
+        stem_mm = max(10.0, min(40.0, float(valve_dn_mm) * 0.18))
         return total_required_thrust(
             port_diameter_mm=valve_dn_mm,
             inlet_pressure_bar=inlet_pressure_bar,
             outlet_pressure_bar=outlet_pressure_bar,
-            shutoff_pressure_bar=inlet_pressure_bar,
+            shutoff_pressure_bar=shutoff_dp,
+            stem_diameter_mm=stem_mm,
         )
     except Exception:
         return None
@@ -441,7 +451,7 @@ def _size_iteration(
             d = target_valve.dn_mm / 1000.0
             details = compute(d1, d2, d)
             req_cv = kv_to_cv(details["Kv"])
-            is_overflow = target_valve.cv_rated < req_cv
+            is_overflow = target_valve.cv_rated < req_cv * margin_factor
             return target_valve, details, is_overflow
 
     candidates: list[tuple[ValveSize, dict]] = []
@@ -505,7 +515,11 @@ def size_liquid_valve(
     pc = _require_positive("Kritik basinc", data.critical_pressure_bar_a)
     mu = _require_positive("Viskozite", data.viscosity_pa_s)
     fl = _require_positive("FL", data.fl)
+    if fl > 1.0:
+        raise ValueError("FL degeri 1.0'dan buyuk olamaz.")
     fd = _require_positive("Fd", data.fd)
+    if fd > 1.0:
+        raise ValueError("Fd degeri 1.0'dan buyuk olamaz.")
     delta_p_bar = _validate_pressure_drop(data.inlet_pressure_bar_a, data.outlet_pressure_bar_a)
 
     sg = density / 999.016
@@ -606,7 +620,7 @@ def size_liquid_valve(
     noise_db = _predict_valve_noise(
         "liquid", flow_kg_s_liquid, data.inlet_pressure_bar_a, data.outlet_pressure_bar_a,
         0.0, density, 0.0, 0.0, required_kv,
-        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or data.pipe_inlet_diameter_mm or valve.dn_mm) / 1000.0,
+        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or valve.dn_mm) / 1000.0,
         fl, fd, pv,
     )
 
@@ -676,7 +690,8 @@ def size_liquid_valve(
             "pipe_outlet_diameter_mm": data.pipe_outlet_diameter_mm,
             "valve_spec": build_valve_spec(
                 "liquid", data.inlet_pressure_bar_a, is_choked, regime,
-                vendor_pressure_class="", vendor_leakage_class="",
+                vendor_pressure_class=str((valve_meta or {}).get("pressure_class", "")),
+                vendor_leakage_class=str((valve_meta or {}).get("leakage_class", "")),
                 temperature_c=data.temperature_c,
                 rated_cv=valve.cv_rated,
                 port_diameter_mm=valve.dn_mm,
@@ -686,17 +701,26 @@ def size_liquid_valve(
     )
 
     if regime == "flashing":
+        r_gas_kj = 8.314462618 / max(data.molecular_weight, 1.0)
         quality_x = flash_fraction(
             data.inlet_pressure_bar_a,
             data.outlet_pressure_bar_a,
             data.temperature_c,
             data.specific_heat_j_kgk,
             data.latent_heat_j_kg,
-            gas_constant_kj_kgk=8.314462618 / max(data.molecular_weight, 1.0),
+            gas_constant_kj_kgk=r_gas_kj,
+            vapor_pressure_bar=pv,
+        )
+        t2_flash_c = flash_outlet_temperature_c(
+            data.inlet_pressure_bar_a,
+            data.outlet_pressure_bar_a,
+            data.temperature_c,
+            data.latent_heat_j_kg,
+            gas_constant_kj_kgk=r_gas_kj,
             vapor_pressure_bar=pv,
         )
         rho_g = vapor_density_ideal_gas(
-            data.outlet_pressure_bar_a, data.temperature_c, data.molecular_weight,
+            data.outlet_pressure_bar_a, t2_flash_c, data.molecular_weight,
         )
         rho_tp = two_phase_density_homogeneous(quality_x, density, rho_g)
         cv_flashing = flashing_cv_estimate(required_cv, quality_x, density, rho_g)
@@ -1005,12 +1029,13 @@ def size_gas_valve(
     noise_db = _predict_valve_noise(
         "gas", flow_kg_s_gas, data.inlet_pressure_bar_a, data.outlet_pressure_bar_a,
         t_k, gas_density_kg_m3, k, mw, required_kv,
-        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or data.pipe_inlet_diameter_mm or valve.dn_mm) / 1000.0,
+        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or valve.dn_mm) / 1000.0,
         fl=fl, fd=fd, fp=fp,
     )
 
-    c_out = speed_of_sound_m_s(k, t_k, mw)
-    q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a)
+    c_out = speed_of_sound_m_s(k, t_k, mw, z=z)
+    z_out = 1.0 + (z - 1.0) * (data.outlet_pressure_bar_a / data.inlet_pressure_bar_a)
+    q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a) * (max(z_out, 0.1) / max(z, 0.1))
     v_out = pipe_velocity_m_s(q_out_m3h / 3600.0, data.pipe_outlet_diameter_mm or valve.dn_mm)
     mach_out = v_out / c_out if c_out > 0 else 0.0
     velocity: dict[str, float | bool] = {
@@ -1078,7 +1103,8 @@ def size_gas_valve(
             "pipe_outlet_diameter_mm": data.pipe_outlet_diameter_mm,
             "valve_spec": build_valve_spec(
                 "gas", data.inlet_pressure_bar_a, is_choked,
-                vendor_pressure_class="", vendor_leakage_class="",
+                vendor_pressure_class=str((valve_meta or {}).get("pressure_class", "")),
+                vendor_leakage_class=str((valve_meta or {}).get("leakage_class", "")),
                 temperature_c=data.temperature_c,
                 rated_cv=valve.cv_rated,
                 port_diameter_mm=valve.dn_mm,
@@ -1158,7 +1184,12 @@ def size_steam_valve(
     if xt > 1.0:
         raise ValueError("xT degeri 1.0'dan buyuk olamaz.")
     fl = _require_positive("FL", data.fl)
+    if fl > 1.0:
+        raise ValueError("FL degeri 1.0'dan buyuk olamaz.")
     fd = _require_positive("Fd", data.fd)
+    if fd > 1.0:
+        raise ValueError("Fd degeri 1.0'dan buyuk olamaz.")
+    _require_positive("Fp", data.fp)
     delta_p_bar = _validate_pressure_drop(data.inlet_pressure_bar_a, data.outlet_pressure_bar_a)
 
     iapws_ok = False
@@ -1166,10 +1197,11 @@ def size_steam_valve(
     from fluid_properties import get_saturated_steam_temperature, get_steam_properties_iapws
 
     t_sat = get_saturated_steam_temperature(data.inlet_pressure_bar_a)
-    is_near_sat = abs(data.temperature_c - t_sat) <= 0.5
-    is_subcooled = data.temperature_c < t_sat - 2.0
+    is_supercritical = data.inlet_pressure_bar_a >= 220.64
+    is_subcooled = (not is_supercritical) and (data.temperature_c < t_sat - 2.0)
+    use_sat_vapor = (not is_supercritical) and (data.temperature_c <= t_sat + 0.5)
 
-    iapws_props = None if is_near_sat else get_steam_properties_iapws(data.inlet_pressure_bar_a, data.temperature_c)
+    iapws_props = None if use_sat_vapor else get_steam_properties_iapws(data.inlet_pressure_bar_a, data.temperature_c)
     if iapws_props is not None:
         density = iapws_props["density_kg_m3"]
         mu = iapws_props["viscosity_pa_s"]
@@ -1181,8 +1213,8 @@ def size_steam_valve(
         import CoolProp.CoolProp as CP  # noqa: N817
         p_pa = data.inlet_pressure_bar_a * 1e5
         try:
-            q_or_t_key = "Q" if is_near_sat else "T"
-            q_or_t_val = 1.0 if is_near_sat else t_k
+            q_or_t_key = "Q" if use_sat_vapor else "T"
+            q_or_t_val = 1.0 if use_sat_vapor else t_k
             density = CP.PropsSI("D", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
             mu = CP.PropsSI("V", "P", p_pa, q_or_t_key, q_or_t_val, "Water")
             mw = CP.PropsSI("M", "Water") * 1000.0
@@ -1300,8 +1332,9 @@ def size_steam_valve(
             "(~%85) uzerinde; daha buyuk vana degerlendirilmelidir."
         )
 
-    c_out = speed_of_sound_m_s(k, t_k, mw)
-    q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a)
+    c_out = speed_of_sound_m_s(k, t_k, mw, z=z)
+    z_out = 1.0 + (z - 1.0) * (data.outlet_pressure_bar_a / data.inlet_pressure_bar_a)
+    q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a) * (max(z_out, 0.1) / max(z, 0.1))
     v_out = pipe_velocity_m_s(q_out_m3h / 3600.0, data.pipe_outlet_diameter_mm or valve.dn_mm)
     mach_out = v_out / c_out if c_out > 0 else 0.0
     velocity: dict[str, float | bool] = {
@@ -1320,7 +1353,7 @@ def size_steam_valve(
     noise_db = _predict_valve_noise(
         "steam", flow_kg_h / 3600.0, data.inlet_pressure_bar_a, data.outlet_pressure_bar_a,
         t_k, density, k, mw, required_kv,
-        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or data.pipe_inlet_diameter_mm or valve.dn_mm) / 1000.0,
+        valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or valve.dn_mm) / 1000.0,
         fl=fl, fd=fd, fp=fp_val,
     )
 
@@ -1376,7 +1409,8 @@ def size_steam_valve(
             "kv_iec_direct_mass": kv_iec_direct_mass,
             "valve_spec": build_valve_spec(
                 "steam", data.inlet_pressure_bar_a, is_choked,
-                vendor_pressure_class="", vendor_leakage_class="",
+                vendor_pressure_class=str((valve_meta or {}).get("pressure_class", "")),
+                vendor_leakage_class=str((valve_meta or {}).get("leakage_class", "")),
                 temperature_c=data.temperature_c,
                 rated_cv=valve.cv_rated,
                 port_diameter_mm=valve.dn_mm,

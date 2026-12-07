@@ -113,11 +113,19 @@ def _calc_isenthalpic_t2(
     try:
         h1 = PropsSI("H", "P", p1_pa, "T", t1_k, cp_fluid)
         t2_k = PropsSI("T", "P", p2_pa, "H", h1, cp_fluid)
-        return float(t2_k)
+        if math.isfinite(t2_k) and t2_k > 1.0:
+            return float(t2_k)
     except Exception:
-        dp_bar = (p1_pa - p2_pa) / 1e5
-        mu_approx = 0.45 if cp_fluid.lower() in ("methane", "naturalgas") else 0.20
-        return t1_k - (mu_approx * dp_bar)
+        pass
+    dp_bar = (p1_pa - p2_pa) / 1e5
+    fl_low = cp_fluid.lower()
+    if any(tok in fl_low for tok in ("hydrogen", "h2", "helium", "he", "sentez")):
+        mu_approx = -0.03
+    elif any(tok in fl_low for tok in ("methane", "natural", "dogal", "doğal")):
+        mu_approx = 0.45
+    else:
+        mu_approx = 0.20
+    return max(1.0, float(t1_k) - (mu_approx * dp_bar))
 
 
 def calc_joule_thomson_drop(

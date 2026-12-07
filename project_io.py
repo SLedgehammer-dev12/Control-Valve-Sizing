@@ -115,10 +115,14 @@ def validate_project_payload(payload: dict) -> None:
         raise ValueError(f"Proje verisinde gecersiz birim: '{key}' = {value!r}.")
 
 
+def _reject_non_finite(token: str) -> None:
+    raise ValueError(f"Proje verisinde sonlu sayisal bir deger olmalidir (gecersiz sabit: {token}).")
+
+
 def load_project_json(text: str) -> dict:
     """Parse JSON string, validate, migrate, and return project payload."""
     if len(text.encode("utf-8")) > MAX_PROJECT_JSON_BYTES:
         raise ValueError("Proje dosyasi boyutu izin verilen siniri (512 KB) asiyor.")
-    payload = json.loads(text)
+    payload = json.loads(text, parse_constant=_reject_non_finite)
     validate_project_payload(payload)
     return migrate_project_payload(payload)

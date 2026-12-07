@@ -250,12 +250,16 @@ def design_split_range_valves(
         return None
 
     def _calc_open_pct(cv_req: float, cv_rated: float) -> float:
+        if cv_req <= 0.0:
+            return 0.0
         ratio = min(max(cv_req / max(cv_rated, 1e-9), 1e-4), 1.0)
         if flow_characteristic == "linear":
-            return ratio * 100.0
-        if flow_characteristic == "quick_opening":
-            return (ratio ** 2) * 100.0
-        return (1.0 + math.log(ratio) / math.log(max(rangeability, 10.0))) * 100.0
+            val = ratio * 100.0
+        elif flow_characteristic == "quick_opening":
+            val = (ratio ** 2) * 100.0
+        else:
+            val = (1.0 + math.log(ratio) / math.log(max(rangeability, 10.0))) * 100.0
+        return max(0.0, min(100.0, val))
 
     small_valves = [v for v in series if v.cv_rated >= cv_min_req * 1.3]
     small_valve = small_valves[0] if small_valves else series[0]
@@ -290,7 +294,7 @@ def design_split_range_valves(
         large_valve_opening_at_max_pct=open_max,
         signal_range_small="4 - 12 mA (%0 - %50 DCS)",
         signal_range_large="12 - 20 mA (%50 - %100 DCS)",
-        overlap_range="%48 - %52 (%4.8 - %5.2 DCS / 11.7 - 12.3 mA)",
+        overlap_range="%48 - %52 DCS (11.7 - 12.3 mA)",
         combined_rangeability=r_combined,
         recommendations=recs,
     )
@@ -413,7 +417,7 @@ def size_multicase(
 
     final_candidates: list[MultiCaseCandidate] = []
     for c in candidates:
-        is_rec = recommended_candidate is not None and c.valve.dn_mm == recommended_candidate.valve.dn_mm
+        is_rec = recommended_candidate is not None and c is recommended_candidate
         final_candidates.append(
             MultiCaseCandidate(
                 valve=c.valve,

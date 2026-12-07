@@ -254,16 +254,16 @@ def design_multistage_cavitation_trim(
     fl_sq = fl ** 2
     if p2 > pv and dp_total > 0:
         req_n = math.ceil((dp_total * (1.0 - fl_sq)) / (fl_sq * (p2 - pv)))
-        min_stages = max(1, min(6, req_n))
+        min_stages = max(1, req_n)
     else:
         min_stages = 1
 
     if requested_stages is not None and requested_stages >= 1:
-        n_stages = max(1, min(6, int(requested_stages)))
+        n_stages = max(1, min(12, int(requested_stages)))
     elif sigma_single > 1.5:
-        n_stages = min_stages
+        n_stages = min(min_stages, 6)
     elif sigma_single > 1.1:
-        n_stages = max(2, min_stages)
+        n_stages = max(2, min(min_stages, 6))
     else:
         n_stages = max(3, min(6, max(min_stages, math.ceil(dp_total / 25.0))))
 

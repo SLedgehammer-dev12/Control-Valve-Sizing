@@ -208,6 +208,15 @@ function markResultsStale(stale) {
 
 async function fetchJson(url, options) {
   const controller = new AbortController();
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(url, { cache: "no-cache", ...(options || {}), signal: controller.signal });
@@ -223,18 +232,21 @@ async function fetchJson(url, options) {
     }
     return data;
   } catch (error) {
+    if (externalSignal?.aborted) throw error;
     if (error.name === "AbortError") throw new Error("Sunucu 15 saniye içinde yanıt vermedi. Lütfen tekrar deneyin.");
     throw error;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   }
 }
 
-function postJson(url, body) {
+function postJson(url, body, signal) {
   return fetchJson(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
 }
 
@@ -314,14 +326,6 @@ function updateVendorSizes() {
   select.appendChild(autoOpt);
 
   const sizes = vendor && Array.isArray(vendor.sizes) ? [...vendor.sizes] : [];
-  const existingDns = new Set(sizes.map((s) => Number(s.dn_mm)));
-
-  // Ensure all standard large sizes up to 40" (DN1000) are always present in the selector
-  for (const ext of LARGE_DN_FALLBACK) {
-    if (!existingDns.has(ext.dn_mm)) {
-      sizes.push(ext);
-    }
-  }
 
   for (const size of sizes) {
     const opt = document.createElement("option");
@@ -502,6 +506,7 @@ function updateGasCompositionStatus() {
   const seen = new Set();
   let duplicate = false;
   for (const row of rows) {
+    if (!row.component) continue;
     const name = canonicalGasComponent(row.component);
     if (seen.has(name)) duplicate = true;
     seen.add(name);
@@ -1687,12 +1692,22 @@ function renderDiagnostics(data) {
     splitCard.hidden = true;
   }
 
+  const cavitCard = $("diag-cavitation");
   const cavitFill = $("cavit-fill");
   const cavitBadge = $("cavit-badge");
   const cavitDesc = $("cavit-desc");
+  const isLiquidSvc = (data.service || state.service) === "liquid";
+  if (cavitCard) cavitCard.hidden = !isLiquidSvc;
   const sigma = Number(data.cavitation_index ?? data.two_phase_analysis?.sigma ?? data.sigma ?? 2.5);
-  if (cavitFill && cavitBadge && cavitDesc) {
-    if (data.is_flashing || data.flashing_flag) {
+  const isFlashing = Boolean(
+    data.is_flashing
+    || data.flashing_flag
+    || data.flow_regime === "flashing"
+    || data.flashing
+    || data.two_phase_analysis?.is_flashing,
+  );
+  if (isLiquidSvc && cavitFill && cavitBadge && cavitDesc) {
+    if (isFlashing) {
       cavitFill.style.width = "100%";
       cavitFill.style.background = "#ef4444";
       cavitBadge.textContent = "Flashing (Buharlaşma)";
@@ -1767,20 +1782,28 @@ function renderDiagnostics(data) {
   }
 
   const actSel = data.actuator_selection || data.actuator || {};
-  const thrustN = Number(data.actuator_thrust_n ?? actSel.required_thrust_n ?? actSel.total_thrust_n ?? 0);
-  const failSafe = data.valve_spec?.fail_safe || actSel.fail_safe || "Prosese Göre (FC/FO)";
+  const thrustRaw = data.actuator_thrust_n;
+  const thrustN = Number(
+    (typeof thrustRaw === "object" && thrustRaw !== null ? thrustRaw.total_n : thrustRaw)
+    ?? actSel.required_n
+    ?? actSel.required_thrust_n
+    ?? actSel.total_thrust_n
+    ?? 0,
+  );
+  const failSafe = data.valve_spec?.fail_safe_recommended || data.valve_spec?.fail_safe || actSel.fail_safe || "Prosese Göre (FC/FO)";
   if ($("actuator-badge") && $("actuator-desc")) {
-    $("actuator-badge").textContent = `${(thrustN / 1000).toFixed(1)} kN`;
+    $("actuator-badge").textContent = `${(Number.isFinite(thrustN) ? thrustN / 1000 : 0).toFixed(1)} kN`;
     $("actuator-desc").textContent = `Önerilen Aktüatör: ${actSel.model || actSel.recommended_size || "Pnömatik Diyafram / Piston"}, Emniyet Konumu: ${failSafe}.`;
   }
 
   const jtCard = $("diag-jt");
   if (jtCard) {
-    const jtDt = data.joule_thomson_dt_c;
-    const jtOut = data.temperature_outlet_c;
-    if (state.service === "gas" && jtDt != null && jtOut != null) {
+    const jtDt = data.joule_thomson_dt_c ?? data.two_phase_analysis?.delta_t_jt_c;
+    const jtOut = data.temperature_outlet_c ?? data.two_phase_analysis?.t2_c;
+    if ((data.service || state.service) === "gas" && jtDt != null && jtOut != null) {
+      const jtNum = Number(jtDt);
       jtCard.hidden = false;
-      $("jt-badge").textContent = `ΔT = -${display(Number(jtDt), 1)} °C`;
+      $("jt-badge").textContent = `ΔT = ${jtNum >= 0 ? "+" : ""}${display(jtNum, 1)} °C`;
       $("jt-desc").textContent = `İzentalpik genleşme sonucu tahmini çıkış sıcaklığı ${display(Number(jtOut), 1)} °C. Hidrat riski: ${Number(jtOut) < 5 ? "DİKKAT (Hat ısıtması önerilir)" : "Düşük"}.`;
     } else {
       jtCard.hidden = true;
@@ -1970,6 +1993,7 @@ function createViewer(container) {
   const resize = () => {
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
@@ -1991,7 +2015,7 @@ function createViewer(container) {
 
 function renderValveMesh(parts, openingPct = 0) {
   const viewer = state.valveViewer;
-  if (!viewer || !parts || !parts.length) return;
+  if (!viewer || viewer.contextLost || !parts || !parts.length) return;
   const { THREE } = state.three;
   const opening = Math.max(0, Math.min(100, Number(openingPct) || 0));
   if (viewer.renderer.domElement.parentElement !== viewer.container) {
@@ -2042,9 +2066,9 @@ function renderValveMesh(parts, openingPct = 0) {
   }
   if (!viewer.initialized) {
     viewer.camera.position.set(5.6, 4.4, 6.4);
+    viewer.controls.target.set(0, 1.25, 0);
     viewer.initialized = true;
   }
-  viewer.controls.target.set(0, 1.25, 0);
   viewer.controls.update();
 
   const legend = $("valve-legend");
@@ -2073,7 +2097,7 @@ function renderValveMesh(parts, openingPct = 0) {
 
 function renderSurface(surface) {
   const viewer = state.surfaceViewer;
-  if (!viewer || !surface) return;
+  if (!viewer || viewer.contextLost || !surface) return;
   const { THREE } = state.three;
   if (viewer.renderer.domElement.parentElement !== viewer.container) {
     viewer.container.replaceChildren(viewer.renderer.domElement);
@@ -2128,10 +2152,12 @@ function renderSurface(surface) {
   );
   viewer.group.add(wire);
 
+  const boxGeo = new THREE.BoxGeometry(4, 3, 3);
   const frame = new THREE.LineSegments(
-    new THREE.EdgesGeometry(new THREE.BoxGeometry(4, 3, 3)),
+    new THREE.EdgesGeometry(boxGeo),
     new THREE.LineBasicMaterial({ color: 0x2a5a7d, transparent: true, opacity: 0.6 }),
   );
+  boxGeo.dispose();
   frame.position.y = 1.5;
   viewer.group.add(frame);
 
@@ -2158,7 +2184,7 @@ function renderSurface(surface) {
   labelX.position.set(0, -0.42, 1.88);
   viewer.group.add(labelX);
 
-  const labelZ = makeSurfaceSprite(THREE, "Z: Vana Otoritesi N (0.1 - 1.0)", "#c084fc", 1.05);
+  const labelZ = makeSurfaceSprite(THREE, "Z: Vana Otoritesi PR (0.05 - 1.0)", "#c084fc", 1.05);
   labelZ.position.set(2.52, -0.42, 0);
   viewer.group.add(labelZ);
 
@@ -2175,8 +2201,8 @@ function renderSurface(surface) {
   tickX100.position.set(2.0, -0.16, 1.72);
   viewer.group.add(tickX100);
 
-  const tickZ0 = makeSurfaceSprite(THREE, "0.1", "#94a3b8", 0.60, false);
-  tickZ0.position.set(2.32, -0.16, -1.50);
+  const tickZ0 = makeSurfaceSprite(THREE, "0.05", "#94a3b8", 0.60, false);
+  tickZ0.position.set(2.32, -0.16, -1.35);
   viewer.group.add(tickZ0);
 
   const tickZ1 = makeSurfaceSprite(THREE, "1.0", "#94a3b8", 0.60, false);
@@ -2212,9 +2238,9 @@ function renderSurface(surface) {
 
   if (!viewer.initialized) {
     viewer.camera.position.set(5.6, 4.6, 5.8);
+    viewer.controls.target.set(0, 1.35, 0);
     viewer.initialized = true;
   }
-  viewer.controls.target.set(0, 1.35, 0);
   viewer.controls.update();
   $("surface-operating").textContent = `Çalışma noktası: %${display(operating.opening_pct, 1)} açıklık · PR ${display(operating.authority_pr, 2)} · debi %${display(operating.flow_pct, 1)}`;
   viewer.renderer.domElement.setAttribute(
@@ -2233,8 +2259,12 @@ function renderVisuals(data) {
   if (data.visuals?.surface) renderSurface(data.visuals.surface);
 }
 
+let flow2dAbortController = null;
 async function updateFlow2D(data) {
   if (!state.flow2DViewer) return;
+  if (flow2dAbortController) flow2dAbortController.abort();
+  flow2dAbortController = new AbortController();
+  const { signal } = flow2dAbortController;
   try {
     const service = state.service || "liquid";
     const pipeIn = Number(data.pipe_inlet_diameter_mm) || optionalNumber(`${service}-pipe-in`) || Number(data.valve_dn_mm) || 50.0;
@@ -2264,15 +2294,15 @@ async function updateFlow2D(data) {
       ny: 50,
       valve_type: state.flow2dType || $("flow2d-type")?.value || "globe",
     };
-    const simResult = await postJson("/api/flow-simulation-2d", payload);
-    state.flow2DViewer.update(simResult);
+    const simResult = await postJson("/api/flow-simulation-2d", payload, signal);
+    if (!signal.aborted) state.flow2DViewer.update(simResult);
   } catch (err) {
-    console.error("2D Flow simulation update error:", err);
+    if (err?.name !== "AbortError") console.error("2D Flow simulation update error:", err);
   }
 }
 
 async function loadValveMesh(dn, openingPct = 0) {
-  const key = Math.round(Number(dn) || 50);
+  const key = Math.max(15, Math.min(1000, Math.round(Number(dn) || 50)));
   const request = ++state.meshRequest;
   if (state.meshCache.has(key)) {
     renderValveMesh(state.meshCache.get(key), openingPct);
@@ -2804,8 +2834,13 @@ function populateFormFromProject(payload) {
     if (d.liquid_preset_label && $("liquid-preset")) $("liquid-preset").value = d.liquid_preset_label;
     const hasCustomProps = d.liquid_density !== undefined || d.liquid_pv !== undefined || d.liquid_pc !== undefined || d.liquid_mu !== undefined;
     if (d.liquid_density !== undefined && $("liquid-density")) $("liquid-density").value = String(d.liquid_density);
-    if (d.liquid_pv !== undefined && $("liquid-pv")) $("liquid-pv").value = String(d.liquid_pv);
-    if (d.liquid_pc !== undefined && $("liquid-pc")) $("liquid-pc").value = String(d.liquid_pc);
+    const pvUnit = d.liquid_pres_unit ? d.liquid_pres_unit.replace("_g", "_a") : "bar_a";
+    if (d.liquid_pv !== undefined && $("liquid-pv")) {
+      $("liquid-pv").value = String(pvUnit === "bar_a" ? d.liquid_pv : _toBarA(Number(d.liquid_pv), pvUnit));
+    }
+    if (d.liquid_pc !== undefined && $("liquid-pc")) {
+      $("liquid-pc").value = String(pvUnit === "bar_a" ? d.liquid_pc : _toBarA(Number(d.liquid_pc), pvUnit));
+    }
     if (d.liquid_mu !== undefined && $("liquid-viscosity")) $("liquid-viscosity").value = String(d.liquid_mu);
     if (hasCustomProps) state.liquidPresetAuto = false;
   } else if (s === "gas") {
@@ -2955,8 +2990,8 @@ async function evaluateMultiCase() {
       { name: "Maksimum", flow: convFlows[2], p1_bar_a: maxP1, p2_bar_a: maxP2, temperature_c: normTemp },
     ];
 
-    const pendingFluid = state.pendingResult?.fluid || {};
-    const pendingVendor = state.pendingResult?.vendor || findVendor($("vendor")?.value) || {};
+    const pendingFluid = (state.pendingResult?.service === s ? state.pendingResult?.fluid : null) || {};
+    const pendingVendor = (state.pendingResult?.service === s ? state.pendingResult?.vendor : null) || findVendor($("vendor")?.value) || {};
     const baseFluid = {
       ...pendingFluid,
       molecular_weight: pendingFluid.molecular_weight ?? pendingFluid.average_molecular_weight,
@@ -2971,16 +3006,23 @@ async function evaluateMultiCase() {
       baseFluid.viscosity_pa_s = Number($("liquid-viscosity")?.value) || 0.00089;
     }
 
+    const mcBtn = $("btn-eval-multicase");
+    if (mcBtn) mcBtn.disabled = true;
     const data = await postJson("/api/size/multi-case", {
       service: s,
       cases,
       base_fluid_data: baseFluid,
       vendor: $("vendor")?.value || "fisher_globe_eqpct",
       flow_characteristic: $("characteristic")?.value || "equal_percentage",
+      pipe_inlet_diameter_mm: optionalNumber(`${s}-pipe-in`),
+      pipe_outlet_diameter_mm: optionalNumber(`${s}-pipe-out`),
     });
     renderMultiCaseResults(data);
   } catch (err) {
     showError(`Çoklu durum analizi hatası: ${err.message}`);
+  } finally {
+    const mcBtn = $("btn-eval-multicase");
+    if (mcBtn) mcBtn.disabled = false;
   }
 }
 
@@ -3031,9 +3073,11 @@ function setupPresetFilters() {
     lFilter.addEventListener("input", () => {
       const q = lFilter.value.toLowerCase().trim();
       const select = $("liquid-preset");
-      for (const opt of select.options) {
-        opt.hidden = !opt.textContent.toLowerCase().includes(q);
-      }
+      const items = state.meta?.liquid_presets || [];
+      const current = select.value;
+      const filtered = items.filter((item) => !q || String(item.label || item.key).toLowerCase().includes(q));
+      fillSelect(select, filtered.length ? filtered : items, "key", "label");
+      if (filtered.some((item) => item.key === current)) select.value = current;
     });
   }
   const gFilter = $("gas-preset-filter");
@@ -3041,9 +3085,12 @@ function setupPresetFilters() {
     gFilter.addEventListener("input", () => {
       const q = gFilter.value.toLowerCase().trim();
       const select = $("gas-preset");
-      for (const opt of select.options) {
-        opt.hidden = !opt.textContent.toLowerCase().includes(q);
-      }
+      const items = (state.meta?.gas_presets || []).map((item) => item.name);
+      const current = select.value;
+      const filtered = items.filter((name) => !q || name.toLowerCase().includes(q));
+      const list = filtered.length ? filtered : items;
+      fillSelect(select, list, (name) => name, (name) => name);
+      if (list.includes(current)) select.value = current;
     });
   }
 }
@@ -3066,12 +3113,17 @@ function setupUnitConverter() {
     calcConversion();
   };
 
+  let convTimer = null;
+  let convAbort = null;
   const calcConversion = async () => {
     const val = Number(valInput.value);
     if (!Number.isFinite(val)) {
       resultDisplay.textContent = "—";
       return;
     }
+    if (convAbort) convAbort.abort();
+    convAbort = new AbortController();
+    const { signal } = convAbort;
     try {
       const kind = kindSelect.value;
       const body = {
@@ -3094,17 +3146,24 @@ function setupUnitConverter() {
         body.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
         body.gas_model = $("gas-model")?.value || "auto";
       }
-      const d = await postJson("/api/convert", body);
-      resultDisplay.textContent = `${display(d.values[0], 4)} ${toSelect.selectedOptions[0]?.textContent || ""}`;
+      const d = await postJson("/api/convert", body, signal);
+      if (!signal.aborted) {
+        resultDisplay.textContent = `${display(d.values[0], 4)} ${toSelect.selectedOptions[0]?.textContent || ""}`;
+      }
     } catch (err) {
-      resultDisplay.textContent = `Hata: ${err.message}`;
+      if (err?.name !== "AbortError") resultDisplay.textContent = `Hata: ${err.message}`;
     }
   };
 
   if (kindSelect) kindSelect.addEventListener("change", updateConvUnits);
   if (fromSelect) fromSelect.addEventListener("change", calcConversion);
   if (toSelect) toSelect.addEventListener("change", calcConversion);
-  if (valInput) valInput.addEventListener("input", calcConversion);
+  if (valInput) {
+    valInput.addEventListener("input", () => {
+      clearTimeout(convTimer);
+      convTimer = setTimeout(calcConversion, 200);
+    });
+  }
 
   $("btn-open-converter")?.addEventListener("click", () => {
     updateConvUnits();
@@ -3405,8 +3464,13 @@ async function init() {
     $("multicase-panel").hidden = !e.target.checked;
   });
   $("btn-eval-multicase")?.addEventListener("click", evaluateMultiCase);
+  document.querySelectorAll("dialog.app-modal").forEach((dlg) => {
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+  });
   try {
-    const meta = await fetchJson(`/api/meta?v=${Date.now()}`);
+    const meta = await fetchJson("/api/meta");
     state.meta = meta;
     $("version-badge").textContent = `v${meta.version}`;
     $("api-status").textContent = "API çevrimiçi";

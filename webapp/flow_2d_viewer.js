@@ -284,7 +284,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
 
       const pShaft = toScreen(0, 0, w, h);
       ctx.beginPath();
-      ctx.arc(pShaft.px, pShaft.py, Math.max(3, 4 * (window.devicePixelRatio || 1)), 0, Math.PI * 2);
+      ctx.arc(pShaft.px, pShaft.py, 4, 0, Math.PI * 2);
       ctx.fillStyle = "#f8fafc";
       ctx.fill();
       ctx.strokeStyle = "#0284c7";
@@ -419,15 +419,25 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.restore();
   }
 
+  let isVisible = true;
+  let io = null;
+  if (typeof IntersectionObserver !== "undefined") {
+    io = new IntersectionObserver(([entry]) => {
+      isVisible = Boolean(entry?.isIntersecting);
+      if (isVisible) scheduleFrame();
+    });
+    io.observe(canvas);
+  }
+
   function scheduleFrame() {
-    if (!animId) {
+    if (!animId && isVisible && !document.hidden) {
       animId = requestAnimationFrame(renderFrame);
     }
   }
 
   function renderFrame() {
     animId = 0;
-    if (document.hidden || !canvas.offsetParent) {
+    if (document.hidden || !isVisible || !canvas.offsetParent) {
       return;
     }
 
@@ -541,9 +551,10 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     });
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) scheduleFrame();
-  });
+  const handleVisibility = () => {
+    if (!document.hidden && isVisible) scheduleFrame();
+  };
+  document.addEventListener("visibilitychange", handleVisibility);
   window.addEventListener("resize", scheduleFrame);
 
   // Initial render
@@ -588,8 +599,11 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     },
     destroy() {
       if (animId) cancelAnimationFrame(animId);
+      if (io) io.disconnect();
       canvas.removeEventListener("mousemove", handleMouseMove);
       canvas.removeEventListener("mouseleave", handleMouseLeave);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("resize", scheduleFrame);
     },
   };
 }
