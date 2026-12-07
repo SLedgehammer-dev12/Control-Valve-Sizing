@@ -265,3 +265,55 @@ def test_valve_selection_derating_and_pure_state_cache_isolation():
     s1["density_kg_m3"] = -999.0
     s2 = get_pure_fluid_state("Water", 10.0, 25.0)
     assert s2["density_kg_m3"] == orig_d
+
+
+def test_coverage_for_audit_branches():
+    from app_web import _cv_margin_surface, _pressure_min_value
+    from two_phase import two_phase_density_homogeneous
+    from valve_sizing import SteamSizingInput, size_steam_valve
+    from vendor_catalog import get_vendor_definition
+
+    assert _pressure_min_value("psi_g") == pytest.approx(-14.69)
+    assert _pressure_min_value("kPa_g") == pytest.approx(-101.325)
+    assert _pressure_min_value("MPa_g") == pytest.approx(-0.1013)
+    assert _pressure_min_value("bar_g") == pytest.approx(-1.013)
+    assert _pressure_min_value("bar_a") == pytest.approx(0.001)
+
+    openings, margins, grid = _cv_margin_surface(
+        25.0, 10.0, 5.0, 998.0, 0.023, 220.64, 0.00089, 0.9, 1.0, 50.0, 50.0, "equal_percentage", base_flow_m3h=20.0
+    )
+    assert len(openings) == 21 and len(margins) == 6 and len(grid) == 6
+    _, _, grid_default = _cv_margin_surface(
+        25.0, 10.0, 5.0, 998.0, 0.023, 220.64, 0.00089, 0.9, 1.0, 50.0, 50.0, "equal_percentage"
+    )
+    assert len(grid_default) == 6
+
+    vdef = get_vendor_definition("fisher_globe_eqpct")
+    assert "xT" in vdef.to_meta("steam")
+    assert "FL" in vdef.to_meta("liquid")
+    assert "xT" in vdef.to_meta("gas")
+
+    assert two_phase_density_homogeneous(0.5, 900.0, 0.0) == 900.0
+    assert two_phase_density_homogeneous(0.5, 0.0, 5.0) == 5.0
+
+    with pytest.raises(ValueError):
+        size_liquid_valve(
+            LiquidSizingInput(
+                flow_m3h=10.0,
+                inlet_pressure_bar_a=10.0,
+                outlet_pressure_bar_a=5.0,
+                density_kg_m3=998.0,
+                vapor_pressure_bar_a=0.023,
+                critical_pressure_bar_a=220.64,
+                viscosity_pa_s=0.001,
+                fl=1.2,
+            )
+        )
+    with pytest.raises(ValueError):
+        size_steam_valve(
+            SteamSizingInput(flow_kg_h=1000.0, inlet_pressure_bar_a=10.0, outlet_pressure_bar_a=5.0, temperature_c=200.0, fl=1.2)
+        )
+    jt_pr = calc_joule_thomson_drop("Methane", 50.0, 10.0, 25.0, gas_model="pr")
+    assert jt_pr.t2_c < 25.0
+    jt_h2 = calc_joule_thomson_drop("Sentez-Unknown-H2", 50.0, 10.0, 25.0)
+    assert jt_h2.t2_c >= 25.0
