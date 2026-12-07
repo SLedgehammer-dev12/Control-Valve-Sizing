@@ -942,12 +942,13 @@ def _response(
             temp_c = float(payload.get("temperature_c", fluid.get("temperature_c", 25.0)))
             fluid_name = str(fluid.get("preset") or fluid.get("name") or payload.get("service") or "Water")
             pack = recommend_packing_system(
+                service=str(payload.get("service") or "liquid"),
+                fluid_name=fluid_name,
                 temperature_c=temp_c,
                 pressure_bar_a=float(payload.get("p1", 10.0)),
-                fluid_name=fluid_name,
             )
-            payload["valve_spec"].setdefault("packing_standard", pack.emission_standard)
-            payload["valve_spec"].setdefault("packing_note", f"{pack.packing_type} — {pack.bonnet_recommendation}")
+            payload["valve_spec"].setdefault("packing_standard", pack.emission_class)
+            payload["valve_spec"].setdefault("packing_note", f"{pack.packing_type} — {pack.description}")
         except Exception:
             pass
     if payload.get("service") == "gas" and "joule_thomson_dt_c" not in payload:

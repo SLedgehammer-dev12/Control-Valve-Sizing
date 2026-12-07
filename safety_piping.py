@@ -154,7 +154,8 @@ def calc_wide_open_relief_capacity(
 
     elif srv == "gas":
         mw = max(float(data.get("molecular_weight") or data.get("density_or_mw") or 28.96), 1.0)
-        t_c = float(data.get("temperature_c") if data.get("temperature_c") is not None else 20.0)
+        t_raw = data.get("temperature_c")
+        t_c = float(t_raw) if t_raw is not None else 20.0
         t_k = max(t_c + 273.15, 1.0)
         z = max(float(data.get("z") or data.get("Z") or 1.0), 0.1)
         k = max(float(data.get("specific_heat_ratio") or data.get("k") or 1.40), 1.01)

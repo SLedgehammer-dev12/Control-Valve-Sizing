@@ -2681,8 +2681,8 @@ class ValveSizingApp:
         except Exception as exc:
             messagebox.showerror("Hata", f"PDF raporu kaydedilemedi: {exc}")
 
-    def _collect_payload(self) -> dict:
-        payload = {"service": self.service_type.get(), "vendor_key": self.vendor_key.get()}
+    def _collect_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"service": self.service_type.get(), "vendor_key": self.vendor_key.get()}
         for key, var in self.inputs.items():
             payload[key] = var.get()
         payload["liquid_source"] = self.liquid_source.get()
@@ -2692,8 +2692,9 @@ class ValveSizingApp:
             payload["design_margin"] = self.design_margin.get()
         if hasattr(self, "flow_characteristic"):
             payload["flow_characteristic"] = self.flow_characteristic.get()
-        if getattr(self, "gas_composition_text", None) is not None:
-            payload["gas_composition_text"] = self.gas_composition_text.get("1.0", "end").strip()
+        comp_text = self.gas_composition_text
+        if comp_text is not None:
+            payload["gas_composition_text"] = comp_text.get("1.0", "end").strip()
         for prefix in ("liquid", "gas", "steam"):
             payload[f"{prefix}_temp_unit"] = getattr(self, f"{prefix}_temp_unit").get()
             payload[f"{prefix}_pres_unit"] = getattr(self, f"{prefix}_pres_unit").get()
@@ -2742,9 +2743,10 @@ class ValveSizingApp:
                     self.design_margin.set(float(data["design_margin"]))
             if "flow_characteristic" in data and hasattr(self, "flow_characteristic"):
                 self.flow_characteristic.set(str(data["flow_characteristic"]))
-            if "gas_composition_text" in data and getattr(self, "gas_composition_text", None) is not None:
-                self.gas_composition_text.delete("1.0", "end")
-                self.gas_composition_text.insert("1.0", str(data["gas_composition_text"]))
+            comp_text = self.gas_composition_text
+            if "gas_composition_text" in data and comp_text is not None:
+                comp_text.delete("1.0", "end")
+                comp_text.insert("1.0", str(data["gas_composition_text"]))
             if "liquid_source" in data:
                 self.liquid_source.set(data["liquid_source"])
             if "gas_model" in data:
