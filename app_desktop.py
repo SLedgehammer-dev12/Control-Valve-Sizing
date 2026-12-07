@@ -2692,7 +2692,7 @@ class ValveSizingApp:
             payload["design_margin"] = self.design_margin.get()
         if hasattr(self, "flow_characteristic"):
             payload["flow_characteristic"] = self.flow_characteristic.get()
-        comp_text = self.gas_composition_text
+        comp_text: tk.Text | None = getattr(self, "gas_composition_text", None)
         if comp_text is not None:
             payload["gas_composition_text"] = comp_text.get("1.0", "end").strip()
         for prefix in ("liquid", "gas", "steam"):
@@ -2743,7 +2743,7 @@ class ValveSizingApp:
                     self.design_margin.set(float(data["design_margin"]))
             if "flow_characteristic" in data and hasattr(self, "flow_characteristic"):
                 self.flow_characteristic.set(str(data["flow_characteristic"]))
-            comp_text = self.gas_composition_text
+            comp_text: tk.Text | None = getattr(self, "gas_composition_text", None)
             if "gas_composition_text" in data and comp_text is not None:
                 comp_text.delete("1.0", "end")
                 comp_text.insert("1.0", str(data["gas_composition_text"]))
