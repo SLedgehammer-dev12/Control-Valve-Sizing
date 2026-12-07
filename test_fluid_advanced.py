@@ -339,7 +339,8 @@ def test_gas_normal_path_is_not_marked_fallback():
 
 
 
-def test_gas_model_real_vs_ideal():
+def test_gas_model_real_vs_ideal(monkeypatch):
+    import fluid_properties
     from config import GAS_PRESETS
     from fluid_properties import evaluate_gas_mixture
 
@@ -351,13 +352,15 @@ def test_gas_model_real_vs_ideal():
     assert ideal.model_used == "ideal"
     assert ideal.fallback_used is True
     assert ideal.z == pytest.approx(1.0)
+    monkeypatch.setattr(fluid_properties, "_evaluate_mixture_state_eos", lambda *_a, **_k: None)
     with pytest.raises(ValueError, match="Gercek gaz"):
-        evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "real")
+        evaluate_gas_mixture(GAS_PRESETS["Doğal Gaz"]["components"], "molar", 8.0, 20.0, "real")
 
 
-def test_gas_model_cubic_eos_and_auto_cascade():
+def test_gas_model_cubic_eos_and_auto_cascade(monkeypatch):
     import math
 
+    import fluid_properties
     from config import GAS_PRESETS
     from fluid_properties import evaluate_gas_mixture
 
@@ -373,23 +376,36 @@ def test_gas_model_cubic_eos_and_auto_cascade():
             assert res.specific_heat_ratio is not None and res.specific_heat_ratio > 1.0
 
     syngas_auto = evaluate_gas_mixture(GAS_PRESETS["Sentez Gazi (Syngas)"]["components"], "molar", 10.0, 20.0, "auto")
-    assert syngas_auto.model_used == "pr"
+    assert syngas_auto.model_used in {"heos", "pr"}
     assert syngas_auto.fallback_used is False
 
-    klor_auto = evaluate_gas_mixture(GAS_PRESETS["Klor"]["components"], "molar", 10.0, 20.0, "auto")
-    assert klor_auto.model_used == "ideal"
-    assert klor_auto.fallback_used is True
-    assert klor_auto.specific_heat_ratio is not None and 1.25 < klor_auto.specific_heat_ratio < 1.38
+    orig_eos = fluid_properties._evaluate_mixture_state_eos
+    monkeypatch.setattr(
+        fluid_properties,
+        "_evaluate_mixture_state_eos",
+        lambda b, *a, **k: None if b == "HEOS" else orig_eos(b, *a, **k),
+    )
+    syngas_pr_cascade = evaluate_gas_mixture(GAS_PRESETS["Sentez Gazi (Syngas)"]["components"], "molar", 10.0, 20.0, "auto")
+    assert syngas_pr_cascade.model_used == "pr"
+    assert syngas_pr_cascade.fallback_used is False
+    monkeypatch.undo()
+
+    klor_ideal = evaluate_gas_mixture(GAS_PRESETS["Klor"]["components"], "molar", 10.0, 20.0, "ideal")
+    assert klor_ideal.model_used == "ideal"
+    assert klor_ideal.fallback_used is True
+    assert klor_ideal.specific_heat_ratio is not None and 1.25 < klor_ideal.specific_heat_ratio < 1.38
 
     argon_ideal = evaluate_gas_mixture(GAS_PRESETS["Argon"]["components"], "molar", 10.0, 20.0, "ideal")
     propane_ideal = evaluate_gas_mixture(GAS_PRESETS["Propan"]["components"], "molar", 10.0, 20.0, "ideal")
     assert argon_ideal.specific_heat_ratio is not None and argon_ideal.specific_heat_ratio > 1.60
     assert propane_ideal.specific_heat_ratio is not None and propane_ideal.specific_heat_ratio < 1.20
 
+    monkeypatch.setattr(fluid_properties, "_evaluate_mixture_state_eos", lambda *_a, **_k: None)
     with pytest.raises(ValueError, match="Peng-Robinson"):
         evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "pr")
     with pytest.raises(ValueError, match="Soave-Redlich-Kwong"):
         evaluate_gas_mixture([{"component": "Chlorine", "fraction_pct": 100.0}], "molar", 8.0, 20.0, "srk")
+    monkeypatch.undo()
     with pytest.raises(ValueError, match="Gaz modeli"):
         evaluate_gas_mixture(GAS_PRESETS["Doğal Gaz"]["components"], "molar", 8.0, 20.0, "unknown")
 

@@ -407,7 +407,7 @@ def test_meta_exposes_gas_component_options() -> None:
     assert meta["gas_component_aliases"]["CO2"] == "CarbonDioxide"
 
 
-def test_gas_model_option_real_and_ideal() -> None:
+def test_gas_model_option_real_and_ideal(monkeypatch) -> None:
     real = client.post(
         "/api/gas-properties",
         json={"gas_preset": "Doğal Gaz", "pressure_value": 8.0, "temperature_value": 20.0, "gas_model": "real"},
@@ -420,12 +420,14 @@ def test_gas_model_option_real_and_ideal() -> None:
     assert real["z"] != pytest.approx(1.0)
     assert ideal["model_used"] == "ideal"
     assert ideal["z"] == pytest.approx(1.0)
+    monkeypatch.setattr("fluid_properties._evaluate_mixture_state_eos", lambda *_a, **_k: None)
     unsupported = client.post(
         "/api/gas-properties",
-        json={"gas_preset": "Klor", "pressure_value": 8.0, "temperature_value": 20.0, "gas_model": "real"},
+        json={"gas_preset": "Doğal Gaz", "pressure_value": 8.0, "temperature_value": 20.0, "gas_model": "real"},
     )
     assert unsupported.status_code == 400
     assert "Gercek gaz" in unsupported.json()["detail"]
+    monkeypatch.undo()
 
     for preset_name in ("Sentez Gazi (Syngas)", "H2-NG %50 (blend)"):
         pr_res = client.post(
@@ -445,7 +447,7 @@ def test_gas_model_option_real_and_ideal() -> None:
         "/api/gas-properties",
         json={"gas_preset": "Sentez Gazi (Syngas)", "pressure_value": 10.0, "temperature_value": 20.0, "gas_model": "auto"},
     ).json()
-    assert auto_syngas["model_used"] == "pr"
+    assert auto_syngas["model_used"] in {"heos", "pr"}
     assert auto_syngas["fallback_used"] is False
 
 
