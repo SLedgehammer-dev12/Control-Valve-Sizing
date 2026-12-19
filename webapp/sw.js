@@ -1,10 +1,11 @@
-const CACHE_NAME = "cvs-static-v13";
+const CACHE_NAME = "cvs-static-v14";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
   "/flow_2d_viewer.js",
+  "/valve_3d_fx.js",
   "/vendor/three.module.min.js",
   "/vendor/OrbitControls.js"
 ];

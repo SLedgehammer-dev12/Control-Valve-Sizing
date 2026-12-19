@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import plotly.graph_objects as go
 
@@ -13,6 +14,8 @@ _WHEEL = "#ef4444"
 _FLANGE = "#2563eb"
 _DISC = "#f59e0b"
 _ARROW = "#10b981"
+_OUTER_CASING_PARTS = {"Gövde", "Giriş", "Çıkış", "Giriş flanşı", "Çıkış flanşı", "Bonnet", "Aktüatör"}
+_REGIME_COLORS = {"normal": "#22d3ee", "warn": "#f59e0b", "danger": "#ef4444"}
 
 _VALVE_TYPE_ALIASES = {
     "globe": "globe",
@@ -37,11 +40,31 @@ _VALVE_TYPE_ALIASES = {
 MeshData = tuple[list[float], list[float], list[float], list[int], list[int], list[int]]
 
 
-def _mesh(x: list[float], y: list[float], z: list[float], i: list[int], j: list[int], k: list[int], color: str, name: str) -> go.Mesh3d:
+def _mesh(
+    x: list[float],
+    y: list[float],
+    z: list[float],
+    i: list[int],
+    j: list[int],
+    k: list[int],
+    color: str,
+    name: str,
+    opacity: float = 1.0,
+) -> go.Mesh3d:
     return go.Mesh3d(
-        x=x, y=y, z=z, i=i, j=j, k=k,
-        color=color, name=name, showlegend=False, flatshading=True,
-        lighting=dict(ambient=0.6, diffuse=0.8, specular=0.2, roughness=0.6),
+        x=x,
+        y=y,
+        z=z,
+        i=i,
+        j=j,
+        k=k,
+        color=color,
+        name=name,
+        opacity=opacity,
+        showlegend=False,
+        flatshading=False,
+        lighting=dict(ambient=0.45, diffuse=0.85, specular=0.55, roughness=0.35, fresnel=0.35),
+        lightposition=dict(x=120, y=140, z=200),
     )
 
 
@@ -238,18 +261,166 @@ def build_valve_parts(dn_mm: float = 50.0, valve_type: str = "globe") -> list[tu
     ]
 
 
-def build_valve_figure(dn_mm: float = 50.0, valve_type: str = "globe") -> go.Figure:
-    """Build a stylized parametric control valve figure sized by DN and valve style."""
-    fig = go.Figure(data=[_mesh(*mesh, color, name) for mesh, color, name in build_valve_parts(dn_mm, valve_type=valve_type)])
+def _clip_front_half(mesh: MeshData, y_cut: float = 0.015) -> MeshData:
+    x, y, z, i, j, k = mesh
+    if not x or not i:
+        return mesh
+    ni, nj, nk = [], [], []
+    for a, b, c in zip(i, j, k, strict=False):
+        if (y[a] + y[b] + y[c]) / 3.0 <= y_cut:
+            ni.append(a)
+            nj.append(b)
+            nk.append(c)
+    return x, y, z, ni, nj, nk
+
+
+def _transform_part(mesh: MeshData, name: str, travel_z: float, disc_angle: float) -> MeshData:
+    x, y, z, i, j, k = mesh
+    if not x:
+        return mesh
+    if name in {"Mil", "El çarkı", "İç Klape"} and travel_z:
+        return list(x), list(y), [zv + travel_z for zv in z], list(i), list(j), list(k)
+    if name in {"Klape/Disk", "Küresel Klape"} and disc_angle:
+        ca, sa = math.cos(disc_angle), math.sin(disc_angle)
+        nx = [xv * ca - yv * sa for xv, yv in zip(x, y, strict=False)]
+        ny = [xv * sa + yv * ca for xv, yv in zip(x, y, strict=False)]
+        return nx, ny, list(z), list(i), list(j), list(k)
+    return mesh
+
+
+def _internal_trim_parts(s: float, vtype: str, opening_frac: float) -> list[tuple[MeshData, str, str]]:
+    if vtype == "globe":
+        lift = 0.30 * s * opening_frac
+        seat = _cylinder((0.0, 0.0, -0.08 * s), (0.0, 0.0, 0.02 * s), 0.34 * s, segments=24)
+        plug = _frustum((0.0, 0.0, -0.14 * s + lift), (0.0, 0.0, 0.24 * s + lift), 0.12 * s, 0.28 * s, segments=24)
+        lower_stem = _cylinder((0.0, 0.0, 0.22 * s + lift), (0.0, 0.0, 1.32 * s + lift), 0.065 * s, segments=16)
+        return [(seat, _DISC, "Sit Halkası"), (plug, _DISC, "İç Klape"), (lower_stem, _STEM, "İç Mil")]
+    if vtype == "angle_cage":
+        lift = 0.48 * s * opening_frac
+        seat = _cylinder((0.0, 0.0, -0.08 * s), (0.0, 0.0, 0.02 * s), 0.40 * s, segments=24)
+        piston = _cylinder((0.0, 0.0, -0.02 * s + lift), (0.0, 0.0, 0.38 * s + lift), 0.36 * s, segments=24)
+        return [(seat, _DISC, "Sit Halkası"), (piston, _DISC, "İç Klape")]
+    return []
+
+
+def _flow_streamline_traces(s: float, vtype: str, opening_frac: float, flow_regime: str) -> list[go.Scatter3d]:
+    color = _REGIME_COLORS.get(flow_regime, _REGIME_COLORS["normal"])
+    op = max(0.05, min(1.0, opening_frac))
+    traces: list[go.Scatter3d] = []
+    for lane_idx in range(5):
+        rel = (lane_idx / 4.0) * 2.0 - 1.0
+        ang = rel * 2.0
+        rad = 0.2 + 0.65 * abs(rel)
+        y0 = math.sin(ang) * rad
+        z0 = math.cos(ang) * rad * (0.0 if rel == 0.0 else 0.7)
+        if vtype == "butterfly":
+            r_pipe = 0.44 * s
+            deflect = (1.0 if lane_idx % 2 == 0 else -1.0) * (0.14 + 0.24 * (1.0 - op)) * s
+            pts = [
+                (-1.55 * s, y0 * r_pipe, z0 * r_pipe),
+                (-0.65 * s, y0 * r_pipe * 0.9, z0 * r_pipe * 0.9),
+                (0.0, y0 * r_pipe * 0.7 + deflect, z0 * r_pipe * 0.7),
+                (0.65 * s, y0 * r_pipe * 0.8 + deflect * 0.3, z0 * r_pipe * 0.8),
+                (1.55 * s, y0 * r_pipe, z0 * r_pipe),
+            ]
+        elif vtype == "ball":
+            r_pipe = 0.36 * s
+            throat = 0.20 + 0.65 * op
+            pts = [
+                (-1.90 * s, y0 * r_pipe, z0 * r_pipe),
+                (-0.78 * s, y0 * r_pipe * 0.78, z0 * r_pipe * 0.78),
+                (0.0, y0 * r_pipe * throat, z0 * r_pipe * throat),
+                (0.78 * s, y0 * r_pipe * 0.75, z0 * r_pipe * 0.75),
+                (1.90 * s, y0 * r_pipe, z0 * r_pipe),
+            ]
+        elif vtype == "angle_cage":
+            r_pipe = 0.34 * s
+            z_port = (0.14 + 0.48 * op) * s
+            pts = [
+                (-2.0 * s, y0 * r_pipe, z0 * r_pipe),
+                (-0.75 * s, y0 * r_pipe * 0.8, -0.08 * s),
+                (0.0, y0 * 0.24 * s, z_port),
+                (0.75 * s, y0 * r_pipe * 0.8, 0.10 * s),
+                (2.0 * s, y0 * r_pipe, z0 * r_pipe),
+            ]
+        else:
+            r_pipe = 0.34 * s
+            z_throat = (0.04 + 0.26 * op) * s
+            y_byp = (1.0 if lane_idx % 2 == 0 else -1.0) * (0.16 + 0.10 * abs(rel)) * s
+            pts = [
+                (-2.0 * s, y0 * r_pipe, z0 * r_pipe),
+                (-0.75 * s, y0 * r_pipe * 0.78, -0.14 * s),
+                (0.0, y_byp, z_throat),
+                (0.75 * s, y0 * r_pipe * 0.78, 0.12 * s),
+                (2.0 * s, y0 * r_pipe, z0 * r_pipe),
+            ]
+        traces.append(
+            go.Scatter3d(
+                x=[p[0] for p in pts],
+                y=[p[1] for p in pts],
+                z=[p[2] for p in pts],
+                mode="lines",
+                line=dict(color=color, width=5),
+                opacity=0.85,
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
+    return traces
+
+
+def build_valve_figure(
+    dn_mm: float = 50.0,
+    valve_type: str = "globe",
+    *,
+    view_mode: str = "solid",
+    opening_pct: float = 70.0,
+    show_flow: bool = False,
+    flow_regime: str = "normal",
+) -> go.Figure:
+    """Build a parametric control valve 3D figure with optional cutaway/x-ray and internal flow."""
+    s = max(0.4, min(2.5, float(dn_mm) / 100.0))
+    vtype = _VALVE_TYPE_ALIASES.get(str(valve_type).lower().strip(), "globe")
+    mode = view_mode if view_mode in {"cutaway", "xray", "solid"} else "solid"
+    op_frac = max(0.05, min(1.0, float(opening_pct) / 100.0))
+    travel_z = 0.25 * s * op_frac
+    disc_angle = op_frac * (math.pi / 2.0)
+
+    raw_parts = build_valve_parts(dn_mm, valve_type=valve_type)
+    traces: list[Any] = []
+    for mesh, color, name in raw_parts:
+        is_casing = name in _OUTER_CASING_PARTS
+        clip_cutaway = is_casing or (vtype == "angle_cage" and name == "Kafes")
+        if mode != "solid":
+            mesh = _transform_part(mesh, name, travel_z, disc_angle)
+        opacity = 1.0
+        if mode == "cutaway" and clip_cutaway:
+            mesh = _clip_front_half(mesh, y_cut=0.015 * s)
+        elif mode == "xray" and is_casing:
+            opacity = 0.24
+        if mesh[3]:
+            traces.append(_mesh(*mesh, color, name, opacity=opacity))
+
+    if mode != "solid":
+        for mesh, color, name in _internal_trim_parts(s, vtype, op_frac):
+            traces.append(_mesh(*mesh, color, name, opacity=1.0))
+
+    if show_flow:
+        traces.extend(_flow_streamline_traces(s, vtype, op_frac, flow_regime))
+
+    fig = go.Figure(data=traces)
+    scene_cfg: dict[str, Any] = dict(
+        xaxis=dict(visible=False),
+        yaxis=dict(visible=False),
+        zaxis=dict(visible=False),
+        aspectmode="data",
+        camera=dict(eye=dict(x=1.45, y=1.75, z=1.1)),
+    )
+    if mode != "solid" or show_flow:
+        scene_cfg["bgcolor"] = "#071321"
     fig.update_layout(
         title=f"3D Vana Modeli — DN{int(round(float(dn_mm)))}",
-        scene=dict(
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            zaxis=dict(visible=False),
-            aspectmode="data",
-            camera=dict(eye=dict(x=1.6, y=1.6, z=1.2)),
-        ),
+        scene=scene_cfg,
         height=520,
         margin=dict(l=0, r=0, t=40, b=0),
     )

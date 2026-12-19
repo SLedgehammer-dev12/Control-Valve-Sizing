@@ -1,4 +1,13 @@
 import { createFlow2DViewer } from "./flow_2d_viewer.js";
+import {
+  applyValveViewMode,
+  buildInternalTrimGroup,
+  buildValveFlow3D,
+  computeCreasedGeometry,
+  createPartMaterial,
+  createStudioEnvMap,
+  stepValveFlow3D,
+} from "./valve_3d_fx.js";
 
 const $ = (id) => document.getElementById(id);
 const SERVICE_LABELS = { liquid: "Sıvı", gas: "Gaz", steam: "Buhar" };
@@ -36,6 +45,9 @@ const state = {
   flow2dType: "globe",
   flow2dOpeningOverride: null,
   flow2dOpeningTimer: null,
+  valveViewMode: "cutaway",
+  valveFlowEnabled: true,
+  last3dTime: 0,
   pendingResult: null,
   revision: 0,
   pendingRecalc: false,
@@ -57,15 +69,25 @@ function schedule3dFrame() {
 function render3dFrame() {
   state.frameRequest = 0;
   if (document.hidden) return;
+  const now = performance.now();
+  const dt = state.last3dTime ? Math.min(0.05, Math.max(0.001, (now - state.last3dTime) / 1000)) : 0.016;
+  state.last3dTime = now;
+  const reducedMotion = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   let active = false;
   for (const viewer of [state.valveViewer, state.surfaceViewer]) {
     if (!viewer || !viewer.visible || viewer.contextLost) continue;
+    const flowRunning = viewer === state.valveViewer && viewer.flowState && state.valveFlowEnabled && !reducedMotion;
+    if (flowRunning) {
+      stepValveFlow3D(viewer.flowState, dt);
+      viewer.needsRender = true;
+    }
     const changed = viewer.controls.update();
     if (!changed && !viewer.needsRender) continue;
     viewer.renderer.render(viewer.scene, viewer.camera);
     viewer.needsRender = false;
-    active = true;
+    if (changed || flowRunning) active = true;
   }
+  if (!active) state.last3dTime = 0;
   if (active) schedule3dFrame();
 }
 
@@ -1957,6 +1979,7 @@ function makeSurfaceSprite(THREE, text, color = "#cbd5e1", scale = 1.0, isBold =
 
 function clearViewer(viewer) {
   if (!viewer) return;
+  viewer.flowState = null;
   for (const child of [...viewer.group.children]) {
     viewer.group.remove(child);
     disposeNode(child);
@@ -1965,16 +1988,24 @@ function clearViewer(viewer) {
 
 function createViewer(container) {
   const { THREE, OrbitControls } = state.three;
+  const isValve = container.id === "valve-view";
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
   camera.position.set(5.4, 4.6, 6.2);
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  if (THREE.ACESFilmicToneMapping !== undefined) {
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+  }
+  if (isValve) renderer.localClippingEnabled = state.valveViewMode === "cutaway";
+  const studioEnv = isValve ? createStudioEnvMap(THREE, renderer) : null;
+  if (studioEnv?.texture) scene.environment = studioEnv.texture;
   renderer.domElement.setAttribute("role", "img");
   renderer.domElement.setAttribute(
     "aria-label",
-    container.id === "valve-view"
+    isValve
       ? "3B vana modeli; sürükleyerek döndürün, tekerlekle yakınlaştırın."
       : "Kurulu karakteristik yüzeyi; açıklık ve otoriteye göre debi.",
   );
@@ -1986,22 +2017,26 @@ function createViewer(container) {
   controls.minDistance = 2.5;
   controls.maxDistance = 24;
 
-  scene.add(new THREE.HemisphereLight(0xc7e8ff, 0x0a1727, 1.35));
-  const key = new THREE.DirectionalLight(0xffffff, 2.4);
+  scene.add(new THREE.HemisphereLight(0xdbeafe, 0x0b1628, 1.2));
+  const key = new THREE.DirectionalLight(0xfff7ed, 2.5);
   key.position.set(7, 12, 9);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x38bdf8, 1.5);
-  rim.position.set(-7, 4, -7);
+  const rim = new THREE.DirectionalLight(0x38bdf8, 1.65);
+  rim.position.set(-7, 5, -7);
   scene.add(rim);
-  const warm = new THREE.DirectionalLight(0x22c55e, 0.55);
-  warm.position.set(4, -2, -4);
-  scene.add(warm);
+  const fill = new THREE.DirectionalLight(0x93c5fd, 0.75);
+  fill.position.set(-4, -3, 6);
+  scene.add(fill);
 
   const group = new THREE.Group();
   scene.add(group);
   const staticGroup = new THREE.Group();
   scene.add(staticGroup);
-  const floor = new THREE.GridHelper(10, 20, 0x1e3a56, 0x112338);
+  const floor = new THREE.GridHelper(10, 20, 0x1e3a56, 0x102236);
+  if (floor.material && !Array.isArray(floor.material)) {
+    floor.material.transparent = true;
+    floor.material.opacity = isValve ? 0.42 : 0.65;
+  }
   scene.add(floor);
   const viewer = {
     scene,
@@ -2013,6 +2048,9 @@ function createViewer(container) {
     staticBuilt: false,
     mountedMeshKey: null,
     valveTravel: 0,
+    cutPlane: isValve ? new THREE.Plane(new THREE.Vector3(0, 0, -1), 0.015) : null,
+    studioEnv,
+    flowState: null,
     container,
     initialized: false,
     visible: true,
@@ -2036,6 +2074,11 @@ function createViewer(container) {
     clearTimeout(viewer.contextLostTimer);
     viewer.contextLost = false;
     viewer.mountedMeshKey = null;
+    if (isValve) {
+      viewer.studioEnv?.dispose();
+      viewer.studioEnv = createStudioEnvMap(THREE, viewer.renderer);
+      viewer.scene.environment = viewer.studioEnv?.texture || null;
+    }
     if (viewer.renderer.domElement.parentElement !== viewer.container) {
       viewer.container.replaceChildren(viewer.renderer.domElement);
     }
@@ -2089,20 +2132,35 @@ function renderValveMesh(parts, openingPct = 0, dn = 50, valveType = "globe") {
   if (!viewer || viewer.contextLost || !parts || !parts.length) return;
   const { THREE } = state.three;
   const opening = Math.max(0, Math.min(100, Number(openingPct) || 0));
-  const meshKey = `${Math.max(15, Math.min(1000, Math.round(Number(dn) || 50)))}:${valveType}`;
+  const clampedDn = Math.max(15, Math.min(1000, Math.round(Number(dn) || 50)));
+  const meshKey = `${clampedDn}:${valveType}`;
   if (viewer.renderer.domElement.parentElement !== viewer.container) {
     viewer.container.replaceChildren(viewer.renderer.domElement);
   }
   const applyOpeningState = () => {
     const travel = (viewer.valveTravel || 0) * (opening / 100);
     const discAngle = (opening / 100) * (Math.PI / 2);
-    for (const child of viewer.group.children) {
+    viewer.group.traverse((child) => {
       if (child.userData.partName === "Mil" || child.userData.partName === "El çarkı") {
         child.position.z = travel;
-      } else if (child.userData.partName === "Klape/Disk" || child.userData.partName === "Küresel Klape") {
+      } else if (child.userData.internalPlug) {
+        child.position.z = (child.userData.baseZ || 0) + (child.userData.strokeZ || travel) * (opening / 100);
+      } else if (child.userData.partName === "Klape/Disk" || child.userData.partName === "Küresel Klape" || child.userData.rotatesWithDisc) {
         child.rotation.z = discAngle;
       }
+    });
+
+    if (viewer.flowState?.group) {
+      viewer.group.remove(viewer.flowState.group);
+      disposeNode(viewer.flowState.group);
+      viewer.flowState = null;
     }
+    const flowState = buildValveFlow3D(THREE, clampedDn, valveType, opening, state.pendingResult);
+    flowState.group.visible = state.valveFlowEnabled;
+    viewer.group.add(flowState.group);
+    viewer.flowState = flowState;
+    applyValveViewMode(THREE, viewer, state.valveViewMode);
+
     const legend = $("valve-legend");
     if (legend && parts) {
       legend.replaceChildren();
@@ -2121,6 +2179,12 @@ function renderValveMesh(parts, openingPct = 0, dn = 50, valveType = "globe") {
       travelNote.className = "hint";
       travelNote.textContent = `Mil/klape: %${display(opening, 1)} açıklık`;
       legend.append(travelNote);
+      if (flowState?.regimeLabel) {
+        const regimePill = document.createElement("span");
+        regimePill.className = `v3d-regime-pill ${flowState.regime}`;
+        regimePill.textContent = flowState.regimeLabel;
+        legend.append(regimePill);
+      }
     }
     viewer.renderer.domElement.setAttribute(
       "aria-label",
@@ -2138,33 +2202,30 @@ function renderValveMesh(parts, openingPct = 0, dn = 50, valveType = "globe") {
   viewer.group.rotation.x = -Math.PI / 2;
   for (const part of parts) {
     if (!part.positions || part.positions.length < 9 || !part.indices || !part.indices.length) continue;
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute("position", new THREE.Float32BufferAttribute(part.positions, 3));
-    geometry.setIndex(part.indices);
-    geometry.computeVertexNormals();
-    const material = new THREE.MeshStandardMaterial({
-      color: part.color || "#94a3b8",
-      metalness: 0.28,
-      roughness: 0.42,
-      flatShading: true,
-      side: THREE.DoubleSide,
-    });
+    const geometry = computeCreasedGeometry(THREE, part.positions, part.indices, 42);
+    const material = createPartMaterial(THREE, part.name, part.color || "#94a3b8");
     const mesh = new THREE.Mesh(geometry, material);
     mesh.userData.partName = part.name;
+    if (part.name === "Kafes") mesh.userData.clipInCutaway = true;
     viewer.group.add(mesh);
     const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geometry, 30),
-      new THREE.LineBasicMaterial({ color: 0x06111f, transparent: true, opacity: 0.4 }),
+      new THREE.EdgesGeometry(geometry, 32),
+      new THREE.LineBasicMaterial({ color: 0x06111f, transparent: true, opacity: 0.36 }),
     );
     edges.userData.partName = part.name;
+    edges.userData.isOutline = true;
+    if (part.name === "Kafes") edges.userData.clipInCutaway = true;
     viewer.group.add(edges);
   }
+  const internalTrim = buildInternalTrimGroup(THREE, clampedDn, valveType);
+  viewer.group.add(internalTrim);
+
   const initialBounds = new THREE.Box3().setFromObject(viewer.group);
   if (initialBounds.isEmpty()) return;
   const initialSize = initialBounds.getSize(new THREE.Vector3());
   const maxDimension = Math.max(initialSize.x, initialSize.y, initialSize.z) || 1;
   viewer.valveTravel = maxDimension * 0.06;
-  const dnScale = Math.pow(Math.max(15, Math.min(1000, Number(dn) || 50)) / 100, 0.22);
+  const dnScale = Math.pow(clampedDn / 100, 0.22);
   viewer.group.scale.setScalar((4.4 / maxDimension) * dnScale);
   const scaledBounds = new THREE.Box3().setFromObject(viewer.group);
   const center = scaledBounds.getCenter(new THREE.Vector3());
@@ -2173,7 +2234,7 @@ function renderValveMesh(parts, openingPct = 0, dn = 50, valveType = "globe") {
   viewer.group.position.y -= restBounds.min.y - 0.18;
   viewer.mountedMeshKey = meshKey;
   if (!viewer.initialized) {
-    viewer.camera.position.set(5.6, 4.4, 6.4);
+    viewer.camera.position.set(5.4, 4.1, 6.2);
     viewer.controls.target.set(0, 1.25, 0);
     viewer.initialized = true;
   }
@@ -3718,6 +3779,39 @@ async function init() {
     await applyLiquidPreset();
     init3d();
     state.flow2DViewer = createFlow2DViewer();
+    document.querySelectorAll("[data-v3d-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.valveViewMode = btn.dataset.v3dMode || "cutaway";
+        document.querySelectorAll("[data-v3d-mode]").forEach((other) => {
+          const active = other === btn;
+          other.classList.toggle("active", active);
+          other.setAttribute("aria-pressed", String(active));
+        });
+        if (state.three && state.valveViewer) {
+          applyValveViewMode(state.three.THREE, state.valveViewer, state.valveViewMode);
+          markViewerDirty(state.valveViewer);
+        }
+      });
+    });
+    $("v3d-flow-toggle")?.addEventListener("click", (e) => {
+      state.valveFlowEnabled = !state.valveFlowEnabled;
+      const btn = e.currentTarget;
+      btn.classList.toggle("active", state.valveFlowEnabled);
+      btn.setAttribute("aria-pressed", String(state.valveFlowEnabled));
+      if (state.valveViewer?.flowState?.group) {
+        state.valveViewer.flowState.group.visible = state.valveFlowEnabled;
+        state.last3dTime = 0;
+        markViewerDirty(state.valveViewer);
+      }
+    });
+    $("v3d-reset-cam")?.addEventListener("click", () => {
+      const v = state.valveViewer;
+      if (!v) return;
+      v.camera.position.set(5.4, 4.1, 6.2);
+      v.controls.target.set(0, 1.25, 0);
+      v.controls.update();
+      markViewerDirty(v);
+    });
     $("flow2d-type")?.addEventListener("change", (e) => {
       state.flow2dType = e.target.value;
       if (state.pendingResult) {

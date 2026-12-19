@@ -666,10 +666,21 @@
         </div>
 
         <div class="visual-grid">
-          <div class="card">
+          <div class="card" id="card-valve-3d">
             <div class="card-head">
-              <h3>3D Vana Modeli</h3>
-              <span class="hint">Sürükle: döndür · Tekerlek: yakınlaştır · Ok tuşları: döndür</span>
+              <div>
+                <h3>3D Vana Modeli</h3>
+                <span class="hint">Sürükle: döndür · Tekerlek: yakınlaştır · Ok tuşları: döndür</span>
+              </div>
+              <div class="v3d-toolbar" role="toolbar" aria-label="3D görünüm kontrolleri">
+                <div class="v3d-seg" role="group" aria-label="Gövde görünüm modu">
+                  <button type="button" class="v3d-btn active" data-v3d-mode="cutaway" aria-pressed="true">Kesit</button>
+                  <button type="button" class="v3d-btn" data-v3d-mode="xray" aria-pressed="false">Şeffaf</button>
+                  <button type="button" class="v3d-btn" data-v3d-mode="solid" aria-pressed="false">Katı</button>
+                </div>
+                <button type="button" class="v3d-btn active" id="v3d-flow-toggle" aria-pressed="true" title="İç 3D akış çizgilerini aç/kapat">Akış</button>
+                <button type="button" class="v3d-btn" id="v3d-reset-cam" aria-label="3D kamerayı sıfırla" title="Varsayılan açıya dön">↺</button>
+              </div>
             </div>
             <div class="viewport" id="valve-view"></div>
             <div class="part-legend" id="valve-legend"></div>

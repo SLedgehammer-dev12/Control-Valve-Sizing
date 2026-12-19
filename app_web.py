@@ -782,9 +782,43 @@ def render_result(result: SizingResult) -> None:
         with tab_model:
             from valve_3d import build_valve_figure
 
-            st.caption("Seçilen vana boyutuna (DN) göre parametrik gövde, flanş, bonnet, mil ve el çarkı modeli (sematik).")
+            st.caption("Seçilen vana boyutuna (DN) göre kesit/şeffaf gövde, iç trim ve canlı akış çizgileri.")
             if st.checkbox("3D Vana Modelini Yükle", value=False, key="cb_show_3d_valve_model"):
-                st.plotly_chart(build_valve_figure(float(result["valve_dn_mm"])), use_container_width=True)
+                vendor_hint = str(st.session_state.get("selected_vendor", "")).lower()
+                default_vtype = (
+                    "butterfly"
+                    if ("bfly" in vendor_hint or "butterfly" in vendor_hint)
+                    else ("ball" if ("ball" in vendor_hint or "vport" in vendor_hint) else ("angle_cage" if "cage" in vendor_hint else "globe"))
+                )
+                vtype_options = {"globe": "Glop Vana", "butterfly": "Kelebek Vana", "ball": "Küresel / V-Port", "angle_cage": "Kafesli Trim"}
+                c_m1, c_m2, c_m3 = st.columns([2, 2, 1.3])
+                sel_vtype = c_m1.selectbox(
+                    "Vana Tipi",
+                    options=list(vtype_options.keys()),
+                    index=list(vtype_options.keys()).index(default_vtype),
+                    format_func=lambda k: vtype_options[k],
+                    key="st_v3d_type",
+                )
+                mode_map = {"Kesit": "cutaway", "Şeffaf": "xray", "Katı": "solid"}
+                sel_mode_lbl = c_m2.selectbox("Görünüm Modu", options=list(mode_map.keys()), index=0, key="st_v3d_mode")
+                show_flow_3d = c_m3.checkbox("İç Akış Çizgileri", value=True, key="st_v3d_flow")
+                warn_lower = str(result.get("warning", "")).lower()
+                regime_3d = (
+                    "danger"
+                    if (result.get("is_choked") or "kavitasyon" in warn_lower or "flaş" in warn_lower or "flash" in warn_lower)
+                    else "normal"
+                )
+                st.plotly_chart(
+                    build_valve_figure(
+                        float(result["valve_dn_mm"]),
+                        valve_type=sel_vtype,
+                        view_mode=mode_map[sel_mode_lbl],
+                        opening_pct=float(result.get("opening_percent", 70.0)),
+                        show_flow=show_flow_3d,
+                        flow_regime=regime_3d,
+                    ),
+                    use_container_width=True,
+                )
             else:
                 st.info("💡 3D WebGL vana modeli isteğe bağlı yüklenir.")
 

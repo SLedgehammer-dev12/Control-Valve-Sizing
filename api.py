@@ -166,7 +166,7 @@ class _SecurityAndSizeMiddleware:
         ]
         if path.startswith("/vendor/"):
             defaults.append((b"cache-control", b"public, max-age=31536000, immutable"))
-        elif path in {"/", "/index.html", "/app.js", "/flow_2d_viewer.js", "/styles.css", "/sw.js", "/manifest.json"}:
+        elif path in {"/", "/index.html", "/app.js", "/flow_2d_viewer.js", "/valve_3d_fx.js", "/styles.css", "/sw.js", "/manifest.json"}:
             defaults.append((b"cache-control", b"no-cache"))
         elif path in {"/api/meta", "/api/valve-mesh"}:
             defaults.append((b"cache-control", b"public, max-age=3600"))
@@ -1901,6 +1901,11 @@ def _serve_app_js() -> FileResponse:
 @app.get("/flow_2d_viewer.js", include_in_schema=False)
 def _serve_flow_2d_viewer_js() -> FileResponse:
     return FileResponse(WEB_DIR / "flow_2d_viewer.js", media_type="text/javascript")
+
+
+@app.get("/valve_3d_fx.js", include_in_schema=False)
+def _serve_valve_3d_fx_js() -> FileResponse:
+    return FileResponse(WEB_DIR / "valve_3d_fx.js", media_type="text/javascript")
 
 
 @app.get("/styles.css", include_in_schema=False)

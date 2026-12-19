@@ -971,3 +971,23 @@ def test_build_valve_3d_figure_has_mesh_traces():
     assert all(trace.x and trace.i for trace in fig.data)
 
 
+def test_build_valve_3d_figure_cutaway_xray_and_flow_modes():
+    from valve_3d import build_valve_figure
+
+    solid = build_valve_figure(100.0, "globe")
+    cutaway = build_valve_figure(100.0, "globe", view_mode="cutaway", opening_pct=65.0, show_flow=True, flow_regime="danger")
+    xray = build_valve_figure(100.0, "ball", view_mode="xray", opening_pct=80.0, show_flow=True)
+
+    solid_body = next(tr for tr in solid.data if tr.name == "Gövde")
+    cut_body = next(tr for tr in cutaway.data if tr.name == "Gövde")
+    assert len(cut_body.i) < len(solid_body.i)
+    assert any(tr.name == "İç Klape" for tr in cutaway.data)
+    assert any(tr.type == "scatter3d" for tr in cutaway.data)
+
+    xray_body = next(tr for tr in xray.data if tr.name == "Gövde")
+    assert xray_body.opacity == pytest.approx(0.24)
+    for vtype in ("butterfly", "angle_cage"):
+        fig = build_valve_figure(80.0, vtype, view_mode="cutaway", opening_pct=50.0, show_flow=True)
+        assert any(tr.type == "scatter3d" for tr in fig.data)
+
+

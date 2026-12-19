@@ -946,9 +946,20 @@ def test_static_routes_expose_only_web_assets() -> None:
     assert client.get("/").status_code == 200
     assert client.get("/index.html").status_code == 200
     assert client.get("/app.js").status_code == 200
+    assert client.get("/valve_3d_fx.js").status_code == 200
+    assert client.get("/valve_3d_fx.js").headers["Cache-Control"] == "no-cache"
     assert client.get("/styles.css").status_code == 200
     assert client.get("/vendor/three.module.min.js").status_code == 200
     assert client.get("/__init__.py").status_code == 404
+
+
+def test_webapp_3d_toolbar_present() -> None:
+    html = (Path(__file__).with_name("webapp") / "index.html").read_text(encoding="utf-8")
+    assert 'data-v3d-mode="cutaway"' in html
+    assert 'data-v3d-mode="xray"' in html
+    assert 'data-v3d-mode="solid"' in html
+    assert 'id="v3d-flow-toggle"' in html
+    assert 'id="v3d-reset-cam"' in html
 
 
 def test_csp_hash_matches_local_importmap() -> None:
