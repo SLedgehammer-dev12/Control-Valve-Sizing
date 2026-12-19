@@ -2,6 +2,18 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.8.0] - 2026-12-19
+
+### Added
+- **Lamb–Oseen Divergence-Free Vortices (`flow_2d_model.py`, `webapp/flow_2d_viewer.js`)**: Added `Flow2DGeometry.vortex_cores` and `_compute_vortex_cores()` generating CCW leeward eddies behind Globe plugs and Ball V-port segments, counter-rotating twin Kármán eddies behind Butterfly disks, main-bore suppression for `angle_cage`, and diffuser corner separation eddies when $r_2 > 1.22 \, r_{\text{dn}}$. Visualized with closed elliptical loops, directional spin arrowheads (`drawVortices`), and orbiting wake particles (`wakeTicks`) that naturally entrain downstream.
+- **Live Opening (%) Preview Scrubber (`webapp/index.html`, `webapp/app.js`)**: Added `#flow2d-opening` (`5%–100%`), `#flow2d-opening-val`, and `#flow2d-opening-reset` synchronizing both the 2D CFD cutaway and 3D valve mesh cleanly without mutating main sizing inputs.
+- **Live Radial Velocity Profile $u(r)$ (`#flow2d-radial`)**: Docked beside `#flow2d-profile` inside `.flow2d-charts-row`, displaying forward jet (`u > 0`, cyan) and reverse vortex recirculation (`u < 0`, violet) at `VC` by default or at any hovered axial cross-section.
+- **Supersonic Choked Gas/Steam Shock Diamonds (`flow_2d_model.py`, `webapp/flow_2d_viewer.js`)**: Added `Flow2DGeometry.shock_nodes`, `_compute_shock_nodes()`, Prandtl–Pack standing-wave speed/pressure modulation, golden oblique shock-diamond crisscrosses (`drawShockDiamonds`), and `#flow2d-chip-shock` legend badge. Raised browser 2D CFD resolution to `180×64` (`Service Worker cvs-static-v13`).
+
+### Fixed
+- **$C^1$-Continuous Flange Flow & End-to-End Particle Traversal**: Replaced piecewise discontinuous flange equations in `_point_physics()` with unified $C^1$-smooth axial pressure recovery, analytical `_pipe_radius_and_slope()`, asymmetric vena contracta velocity envelope, smoothed Mach & cavitation colormaps, RK2 obstacle-hugging particle/streamline steering (`nearestFluidY`, `advanceAlongFlow`) from `x_inlet_mm` to `x_outlet_mm`, and clean narrow-DN `"Şok Elmasları (M > 1)"` / `"Sit"`–`"VC"` label placement.
+- **Verification**: Expanded test suite to 805 passing pytest tests (94.76% coverage, `flow_2d_model.py` at 100%), 2/2 JS unit tests, ESM parse check, `ruff check .` & `mypy` clean, and live Chromium verification.
+
 ## [3.7.0] - 2026-12-19
 
 ### Added

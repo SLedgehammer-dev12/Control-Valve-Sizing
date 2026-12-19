@@ -1,4 +1,4 @@
-# Control Valve Sizing v3.7.0
+# Control Valve Sizing v3.8.0
 
 IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
@@ -6,17 +6,17 @@ IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
 ## Bu sürümde yeni
 
-### Geliştirilmiş 2D Eksenel Akış Kesiti (CFD Simülasyonu)
-- **Kalibre Renk Ölçeği & Eksenel Profil**: Aktif katmana duyarlı (`velocity` m/s, sıvıda $P_v$ işaretçili `pressure` bar(a), `mach`) kalibre renk ölçeği ile senkronize **Statik Basınç $P(x)$ / Tepe Hız $|V|(x)$** profil grafiği (`#flow2d-profile`, `Sit`/`VC` işaretçileri ve $P(x) \le P_v$ kavitasyon bölgesi dolgu vurgusu) eklendi; iki kanvas arasında senkron imleç ve HUD sağlandı.
-- **CAD Kesiti & Akış Katmanları**: 45° taralı boru et kalınlığı, flanş yakaları, vana mili, kafesli trim (`angle_cage`) port slotları, giriş yönü okları, RK2 orta nokta akım çizgileri, hız vektörü katmanı, 5 noktalı kuyruklu parçacık izleri ve kavitasyon mikro-kabarcıkları eklendi; Oynat/Duraklat, kompozit PNG dışa aktarma (`flow_2d_cfd_<tip>.png`), `Mach_max` ve `Re₁` metrikleri eklendi (`flow_2d_model.py`, `webapp/flow_2d_viewer.js`).
+### C¹-Sürekli 2D CFD Akış Modeli & Gerçekçi Lamb–Oseen Girdapları
+- **Flanş Geçişlerinde Tam Süreklilik (`flow_2d_model.py`)**: Giriş/çıkış flanşlarındaki parçalı denklem atlamaları kaldırılarak analitik boru eğimi (`_pipe_radius_and_slope`) ve birleşik $C^1$-sürekli `_point_physics(...)` alanına geçildi; pürüzsüz Mach/kavitasyon renk haritaları ve `180×64` yüksek çözünürlüklü web ızgarası eklendi.
+- **Lamb–Oseen Resirkülasyon Girdapları**: Globe ve Ball için klape arkasında CCW girdap, Butterfly için ters yönlü dönen ikiz Kármán girdapları, `angle_cage` için ana gövde girdap bastırması ve ani genişlemede ($r_2 > 1.22 \, r_{\text{dn}}$) difüzör köşe girdapları (`vortex_cores`) eklendi. Kapalı dönüş oklarıyla girdap halkaları (`drawVortices`), girdapta dönüp akıma katılan lavanta parçacıklar ve engelleri sıyırarak baştan sona (`x_inlet → x_outlet`) ilerleyen RK2 parçacık/akım çizgisi adımlaması (`webapp/flow_2d_viewer.js`, `Service Worker cvs-static-v13`) sağlandı.
 
-### 3D Vana Geometri Çeşitliliği & 3 Fazlı Denetim Düzeltmeleri
-- **3D Vana Modelleri (`valve_3d.py`)**: `"globe"` modeli için 8 parçalı uyumluluk korunurken `"butterfly"`, `"ball"` ve `"angle_cage"` için özgün 3D geometriler, akış yönü oku, Webapp'te DN ölçekleme ve `webglcontextrestored` kurtarma eklendi.
-- **Hesaplama Motorları & Termodinamik**: Ters globe/angle_cage 2D klape kinematiği, sıkıştırılabilir boğulmuş $P_{vc}$ / ses hızı sınırları, `Ammonia` / saf H₂-He J-T kuralı, süperkritik CO₂ faz teşhisi, sıvıda `Pv`/`Pc` ve `FL`/`Fd` koruma sınırları, `cavitation_severity` (`sigma <= 1.0`), `design_split_range_valves` (`required_cv` bazlı), çok kademeli kavitasyon üst sınırı (12), ASME B16.34 yüksek sıcaklık MAWP düşümü ve `reporting.py` 4 noktalı eğri + tembel `FPDF` içe aktarımı düzeltildi.
-- **API, Başlatıcı & Arayüzler**: Pure ASGI güvenlik/boyut ara katmanı, `project_io.py` özyinelemeli `NaN`/`Infinity` engeli, Desktop/Streamlit/Webapp tutarlılığı, açık tema kontrastı, WCAG/ARIA erişilebilirliği ve canlı tarayıcıda doğrulanan `390x844` sıfır yatay taşmalı mobil düzen sağlandı (`Service Worker cvs-static-v9`).
+### Etkileşimli 2D Analiz & Süpersonik Şok Görselleştirmesi
+- **Canlı Açıklık (%) Önizleme Kaydırıcısı (`#flow2d-opening`)**: Hesaplama girdilerini bozmadan 2D CFD kesiti ve 3D vana açıklığını canlı sürükleyip `↺ Hesaba Dön` düğmesiyle sıfırlama eklendi (`webapp/app.js`).
+- **Radyal Hız Profili $u(r)$ (`#flow2d-radial`)**: Eksenel profil yanına yerleşen kesit grafiğiyle ileri yönlü jet (`u > 0`, camgöbeği) ve girdap geri akışı (`u < 0`, mor) varsayılan `VC` konumunda veya imlecin gezindiği herhangi bir $X$ kesitinde canlı çizilir.
+- **Boğulmuş Gaz/Buhar Şok Elmasları (`shock_nodes`)**: Prandtl–Pack hücre aralığına göre sönümlenen süpersonik şok düğümleri, altın şok elması kafesleri (`"Şok Elmasları (M > 1)"`) ve `#flow2d-chip-shock` göstergesi eklendi.
 
 ### Test ve Doğrulama
-- **Pytest**: 802/802 test %100 başarılı (%94.71 toplam kapsama, `flow_2d_model.py` %100) + JS birim testleri (2/2) + `verify_50_scenarios.py` (52/52) + `verify_scenarios.py` (12/12) + `ruff` ve `mypy` temiz + canlı tarayıcı doğrulaması.
+- **Pytest**: 805/805 test %100 başarılı (%94.76 toplam kapsama, `flow_2d_model.py` %100) + JS birim testleri (2/2) + ESM ayrıştırma + `ruff` ve `mypy` temiz + canlı tarayıcı doğrulaması.
 
 ---
 

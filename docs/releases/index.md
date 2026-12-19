@@ -5,7 +5,8 @@ Control Valve Sizing sürümlerinin what's new ve release notları. Her sürüm 
 
 | Sürüm | Tarih | Öne Çıkanlar |
 |---|---|---|
-| [v3.7.0](../../release_notes.md) | 2026-12-19 | Geliştirilmiş 2D CFD kesit görselleştirmesi, 4 vana tipi 3D geometri ve 3 fazlı derin denetim düzeltmeleri |
+| [v3.8.0](../../release_notes.md) | 2026-12-19 | C¹-sürekli 2D CFD akış modeli, Lamb–Oseen girdapları, canlı açıklık kaydırıcısı, radyal u(r) kesiti ve boğulmuş şok elmasları |
+| [v3.7.0](v3.7.0.md) | 2026-12-19 | Geliştirilmiş 2D CFD kesit görselleştirmesi, 4 vana tipi 3D geometri ve 3 fazlı derin denetim düzeltmeleri |
 | [v3.6.0](v3.6.0.md) | 2026-12-07 | Kapsamlı denetim düzeltmeleri (PSV/IEC/CoolProp/3D/UI) ve üretici bültenleriyle doğrulanmış katalog Cv tabloları |
 | [v3.5.4](v3.5.4.md) | 2026-12-02 | Standartlara uygun gaz EOS modelleri (HEOS, Peng-Robinson, SRK, Auto, bileşim duyarlı İdeal), JT/doygunluk model uyumu |
 | [v3.5.3](v3.5.3.md) | 2026-12-02 | 5 fazlı mühendislik/kavitasyon/buhar, tarayıcı birim/CFD/ISA-20, masaüstü/API güvenlik ve test iyileştirmeleri |
