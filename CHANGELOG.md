@@ -2,6 +2,13 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.9.0] - 2026-12-20
+
+### Added
+- **3D Valve Viewer Cutaway/X-Ray, Internal Trim & Live 3D Flow (`webapp/valve_3d_fx.js`, `webapp/app.js`, `webapp/index.html`, `webapp/styles.css`, `webapp/sw.js`, `api.py`)**: Added `Kesit` (default front-half clipping plane exposing internal flow and trim), `Şeffaf` (translucent glass-metal casing), and `Katı` body view modes, an `Akış` toggle, and a camera reset (`↺`) control on `#card-valve-3d` with Light/Dark theme and `390x844` mobile responsiveness. Added procedural moving internal trim (`buildInternalTrimGroup`) across all 4 valve styles (`globe`, `butterfly`, `ball`, `angle_cage`), 7 velocity-colored `TubeGeometry` streamlines + 140 animated `InstancedMesh` particles (`buildValveFlow3D` / `stepValveFlow3D`) modulated by opening `%` and `classifyFlowRegime()` status (pausing cleanly when hidden/off-screen/`prefers-reduced-motion`), `42°` creased CAD normals, synthetic offline `PMREMGenerator` studio reflections, part-differentiated PBR materials, `ACESFilmicToneMapping`, `/valve_3d_fx.js` route, and `Service Worker cvs-static-v14`.
+- **Plotly 3D Valve Model Upgrade (`valve_3d.py`, `app_web.py`)**: Extended `build_valve_figure()` with backward-compatible keyword-only `view_mode` (`cutaway` / `xray` / `solid`), `opening_pct` trim kinematics, `show_flow` 3D streamlines, and upgraded metallic lighting; added `Vana Tipi`, `Görünüm Modu`, and `İç Akış Çizgileri` controls to Streamlit `tab_model`.
+- **Verification**: Expanded test suite to 807 passing pytest tests (94.67% total coverage, `valve_3d.py` 98%), 9/9 Node unit tests (`webapp/test_valve_3d_fx.mjs` + `webapp/test_units_js.mjs`), `ruff check .` & `mypy` clean across 61 files, and live Chromium WebGL verification on both FastAPI/Three.js (`#card-valve-3d`) and Streamlit/Plotly (`tab_model`) UIs.
+
 ## [3.8.0] - 2026-12-19
 
 ### Added
