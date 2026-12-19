@@ -1080,14 +1080,65 @@ kbd {
 .flow2d-chip-dot.wake {
   background: #c084fc;
 }
-.flow2d-profile-wrap {
+.flow2d-chip-dot.shock {
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
+}
+.flow2d-scrub-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.flow2d-scrub-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.flow2d-scrub-label b {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+#flow2d-opening {
+  flex: 1 1 150px;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.flow2d-charts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 235px;
+  gap: 10px;
   margin-top: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.flow2d-profile-wrap,
+.flow2d-radial-wrap {
   border-radius: 8px;
   border: 1px solid var(--line);
   background: #090d16;
   overflow: hidden;
   min-width: 0;
   max-width: 100%;
+}
+.flow2d-radial-x {
+  font-family: ui-monospace, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.71rem;
+  color: #38bdf8;
+  font-variant-numeric: tabular-nums;
+}
+#flow2d-radial {
+  display: block;
+  width: 100%;
+  height: 126px;
 }
 .flow2d-profile-head {
   display: flex;
@@ -1667,6 +1718,7 @@ kbd {
 }
 @media (max-width: 720px) {
   .result-head, .result-action-btns { flex-wrap: wrap; }
+  .flow2d-charts-row { grid-template-columns: minmax(0, 1fr); }
   .grid, .diagnostics-grid, .multicase-grid, .thermo-grid { grid-template-columns: minmax(0, 1fr); }
   .split-valve-grid { grid-template-columns: minmax(0, 1fr); }
   .operating-grid { grid-template-columns: minmax(0, 1fr); }

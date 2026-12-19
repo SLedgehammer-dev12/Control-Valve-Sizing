@@ -378,3 +378,57 @@ def test_flow_2d_vortex_rotation_and_cores():
         valve_type="angle_cage",
     )
     assert len(res_diff.geometry.vortex_cores) >= 2
+
+
+def test_flow_2d_choked_gas_shock_diamonds():
+    res_choked_gas = simulate_flow_2d(
+        d1_mm=80.0,
+        d2_mm=80.0,
+        dn_mm=80.0,
+        p1_bar=20.0,
+        p2_bar=3.0,
+        pv_bar=0.0,
+        density_kg_m3=15.0,
+        flow_rate_m3_h=1500.0,
+        opening_pct=70.0,
+        is_choked=True,
+        fluid_type="gas",
+        sonic_velocity_m_s=380.0,
+    )
+    nodes = res_choked_gas.geometry.shock_nodes
+    assert len(nodes) >= 2
+    assert all(n[0] > res_choked_gas.geometry.x_vc_mm for n in nodes)
+    for idx in range(len(nodes) - 1):
+        assert nodes[idx + 1][0] > nodes[idx][0]
+        assert nodes[idx + 1][2] <= nodes[idx][2]
+
+    res_subsonic_gas = simulate_flow_2d(
+        d1_mm=80.0,
+        d2_mm=80.0,
+        dn_mm=80.0,
+        p1_bar=8.0,
+        p2_bar=6.5,
+        pv_bar=0.0,
+        density_kg_m3=8.0,
+        flow_rate_m3_h=500.0,
+        opening_pct=70.0,
+        is_choked=False,
+        fluid_type="gas",
+        sonic_velocity_m_s=380.0,
+    )
+    assert res_subsonic_gas.geometry.shock_nodes == []
+
+    res_choked_liq = simulate_flow_2d(
+        d1_mm=50.0,
+        d2_mm=50.0,
+        dn_mm=50.0,
+        p1_bar=10.0,
+        p2_bar=2.0,
+        pv_bar=0.5,
+        density_kg_m3=998.0,
+        flow_rate_m3_h=30.0,
+        opening_pct=70.0,
+        is_choked=True,
+        fluid_type="liquid",
+    )
+    assert res_choked_liq.geometry.shock_nodes == []

@@ -63,6 +63,7 @@ class Flow2DGeometry:
     x_flange_in_mm: float = 0.0
     x_flange_out_mm: float = 0.0
     vortex_cores: list[list[float]] = field(default_factory=list)
+    shock_nodes: list[list[float]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -218,16 +219,19 @@ def simulate_flow_2d(
     re_inlet = (rho * v1 * (d1 / 1000.0)) / mu
 
     vortex_cores = _compute_vortex_cores(vtype, dn, r_seat, r2, op, x_vc, x_flange_out, x_exp_end)
+    shock_nodes, shock_cell_len = _compute_shock_nodes(
+        is_compressible, is_choked, p1, p2, dn, r_seat, x_vc, x_out
+    )
 
     geom = _build_geometry(
         x_in, x_red_start, x_flange_in, x_seat, x_vc, x_flange_out, x_exp_end, x_out,
-        r1, r2, r_dn, r_seat, dn, op, vtype, vortex_cores,
+        r1, r2, r_dn, r_seat, dn, op, vtype, vortex_cores, shock_nodes,
     )
 
     grid = _compute_grid(
         nx, ny, x_in, x_red_start, x_flange_in, x_vc, x_flange_out, x_exp_end, x_out,
         r1, r2, r_dn, r_seat, dn, op,
-        v1, v_vc, p1, p2, p_vc, pv, c_sound, is_cav, is_compressible, vtype, vortex_cores,
+        v1, v_vc, p1, p2, p_vc, pv, c_sound, is_cav, is_compressible, vtype, vortex_cores, shock_cell_len,
     )
 
     max_m = 0.0
@@ -327,6 +331,32 @@ def _compute_vortex_cores(
     return cores
 
 
+def _compute_shock_nodes(
+    is_compressible: bool,
+    is_choked: bool,
+    p1: float,
+    p2: float,
+    dn: float,
+    r_seat: float,
+    x_vc: float,
+    x_out: float,
+) -> tuple[list[list[float]], float]:
+    """Compute Prandtl-Pack shock-diamond stations and cell spacing for choked gas or steam."""
+    if not (is_compressible and is_choked):
+        return [], 0.0
+    pr_ratio = p1 / max(0.05 * p1, p2)
+    cell_len = max(0.32 * dn, 0.45 * dn * min(1.8, math.sqrt(max(0.25, pr_ratio / 1.89 - 0.5))))
+    nodes: list[list[float]] = []
+    for k in range(4):
+        x_s = x_vc + (k + 0.5) * cell_len
+        if x_s >= x_out - 0.30 * dn:
+            break
+        h_s = min(r_seat * 0.85, max(0.22 * r_seat, r_seat * (0.48 + 0.08 * k)))
+        amp = max(0.20, 0.90 * (0.68 ** k))
+        nodes.append([round(x_s, 2), round(h_s, 2), round(amp, 3)])
+    return nodes, cell_len
+
+
 def _build_geometry(
     x_in: float,
     x_red_start: float,
@@ -344,6 +374,7 @@ def _build_geometry(
     op: float,
     vtype: str = "globe",
     vortex_cores: list[list[float]] | None = None,
+    shock_nodes: list[list[float]] | None = None,
 ) -> Flow2DGeometry:
     """Build upper/lower pipe walls, seat ring, and specific valve trim polygon coordinates."""
     # Build smoothly curved wall coordinates using _pipe_radius
@@ -458,6 +489,7 @@ def _build_geometry(
         x_flange_in_mm=round(x_flange_in, 1),
         x_flange_out_mm=round(x_flange_out, 1),
         vortex_cores=list(vortex_cores or []),
+        shock_nodes=list(shock_nodes or []),
     )
 
 
@@ -488,6 +520,7 @@ def _compute_grid(
     is_compressible: bool = False,
     vtype: str = "globe",
     vortex_cores: list[list[float]] | None = None,
+    shock_cell_len: float = 0.0,
 ) -> Flow2DGrid:
     """Generate velocity vectors, pressure, and cell classifications on Cartesian grid."""
     xs = [x_in + (x_out - x_in) * i / max(1, nx - 1) for i in range(nx)]
@@ -575,7 +608,7 @@ def _compute_grid(
 
             u_pt, v_pt, vm_pt, p_pt, c_pt = _point_physics(
                 x, y, r_pipe, dr_dx, x_flange_in, x_vc, x_flange_out, x_exp_end,
-                r1, r2, r_seat, dn, op, v1, v_vc, p1, p2, p_vc, pv, is_cav, is_compressible, vtype, vortex_cores,
+                r1, r2, r_seat, dn, op, v1, v_vc, p1, p2, p_vc, pv, is_cav, is_compressible, vtype, vortex_cores, shock_cell_len,
             )
 
             mach = vm_pt / c_sound
@@ -687,6 +720,7 @@ def _point_physics(
     is_compressible: bool = False,
     vtype: str = "globe",
     vortex_cores: list[list[float]] | None = None,
+    shock_cell_len: float = 0.0,
 ) -> tuple[float, float, float, float, int]:
     """Calculate C1-continuous local (u, v, |V|, P, cell_type) across inlet, valve body, and outlet."""
     r_rel = min(1.0, abs(y) / max(0.1, r_pipe))
@@ -753,6 +787,14 @@ def _point_physics(
     v_fwd = v_wall - 0.26 * v_env * steer_ax * steer_y
 
     p_fwd = p_axis + 0.10 * max(0.0, p1 - p_axis) * w_trim * (1.0 - f_rad)
+
+    if shock_cell_len > 0.0 and x >= x_vc - 0.25 * dn:
+        g_s_t = min(1.0, max(0.0, (x - (x_vc - 0.20 * dn)) / max(1.0, 0.35 * dn)))
+        g_sh = g_s_t * g_s_t * (3.0 - 2.0 * g_s_t)
+        env_sh = math.exp(-max(0.0, x - x_vc) / max(1.0, 2.0 * shock_cell_len))
+        wave = math.cos(2.0 * math.pi * (x - x_vc) / max(1.0, shock_cell_len))
+        u_fwd = u_fwd * (1.0 + 0.14 * g_sh * env_sh * f_trim * wall_fade * wave)
+        p_fwd = p_fwd * (1.0 - 0.12 * g_sh * env_sh * f_trim * wall_fade * wave)
 
     cores = vortex_cores if vortex_cores is not None else ()
     if x > 0.02 * dn and cores:

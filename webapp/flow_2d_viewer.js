@@ -15,6 +15,10 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
 
   const profileCanvas = document.getElementById("flow2d-profile");
   const profileCtx = profileCanvas ? profileCanvas.getContext("2d") : null;
+  const radialCanvas = document.getElementById("flow2d-radial");
+  const radialCtx = radialCanvas ? radialCanvas.getContext("2d") : null;
+  const radialXLabel = document.getElementById("flow2d-radial-x");
+  const shockChip = document.getElementById("flow2d-chip-shock");
 
   const layerSel = document.getElementById("flow2d-layer");
   const partCheck = document.getElementById("flow2d-particles");
@@ -55,6 +59,8 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   let cachedH = 340;
   let profW = 850;
   let profH = 126;
+  let radW = 230;
+  let radH = 126;
 
   function syncCanvasSize() {
     cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -82,6 +88,19 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
         profileCtx.setTransform(pbw / profW, 0, 0, pbh / profH, 0, 0);
       }
     }
+
+    if (radialCanvas && radialCtx) {
+      const rRect = radialCanvas.getBoundingClientRect();
+      radW = Math.max(1, Math.round(rRect.width || 230));
+      radH = Math.max(1, Math.round(rRect.height || 126));
+      const rbw = Math.max(1, Math.round(radW * cachedDpr));
+      const rbh = Math.max(1, Math.round(radH * cachedDpr));
+      if (radialCanvas.width !== rbw || radialCanvas.height !== rbh) {
+        radialCanvas.width = rbw;
+        radialCanvas.height = rbh;
+        radialCtx.setTransform(rbw / radW, 0, 0, rbh / radH, 0, 0);
+      }
+    }
     return { w: cachedW, h: cachedH, dpr: cachedDpr };
   }
 
@@ -90,10 +109,12 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ro = new ResizeObserver(() => {
       syncCanvasSize();
       renderProfile();
+      renderRadialProfile();
       scheduleFrame();
     });
     ro.observe(canvas);
     if (profileCanvas) ro.observe(profileCanvas);
+    if (radialCanvas) ro.observe(radialCanvas);
   }
   syncCanvasSize();
 
@@ -567,64 +588,6 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.restore();
   }
 
-  function drawVortices(w, h) {
-    const cores = simData?.geometry?.vortex_cores;
-    if (!showStreamlines || !Array.isArray(cores) || cores.length === 0) return;
-
-    ctx.save();
-    for (const core of cores) {
-      const [xv, yv, ax, ay, gamma, strength] = core;
-      const alpha = Math.max(0.24, Math.min(0.75, 0.58 * strength));
-      ctx.strokeStyle = `rgba(196, 181, 253, ${alpha.toFixed(2)})`;
-      ctx.fillStyle = `rgba(216, 180, 254, ${Math.min(0.9, alpha + 0.18).toFixed(2)})`;
-      ctx.lineWidth = 1.2;
-
-      for (const rScale of [0.36, 0.66, 0.94]) {
-        const pts = [];
-        const steps = 32;
-        for (let k = 0; k <= steps; k++) {
-          const theta = (k / steps) * Math.PI * 2 * (gamma >= 0 ? 1 : -1);
-          const wx = xv + ax * rScale * Math.cos(theta);
-          const wy = yv + ay * rScale * Math.sin(theta);
-          if (sampleField(wx, wy).cell !== 0) {
-            pts.push(toScreen(wx, wy, w, h));
-          } else if (pts.length > 0) {
-            break;
-          }
-        }
-        if (pts.length < 4) continue;
-        ctx.beginPath();
-        ctx.moveTo(pts[0].px, pts[0].py);
-        for (let k = 1; k < pts.length; k++) {
-          ctx.lineTo(pts[k].px, pts[k].py);
-        }
-        ctx.stroke();
-
-        const midIdx = Math.floor(pts.length * 0.45);
-        if (midIdx > 0 && midIdx < pts.length) {
-          const pPrev = pts[midIdx - 1];
-          const pCurr = pts[midIdx];
-          const ang = Math.atan2(pCurr.py - pPrev.py, pCurr.px - pPrev.px);
-          const head = 4.2;
-          ctx.beginPath();
-          ctx.moveTo(pCurr.px, pCurr.py);
-          ctx.lineTo(pCurr.px - head * Math.cos(ang - 0.55), pCurr.py - head * Math.sin(ang - 0.55));
-          ctx.moveTo(pCurr.px, pCurr.py);
-          ctx.lineTo(pCurr.px - head * Math.cos(ang + 0.55), pCurr.py - head * Math.sin(ang + 0.55));
-          ctx.stroke();
-        }
-      }
-
-      const eye = toScreen(xv, yv, w, h);
-      if (sampleField(xv, yv).cell !== 0) {
-        ctx.beginPath();
-        ctx.arc(eye.px, eye.py, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    ctx.restore();
-  }
-
   function drawFlange(xMm, w, h) {
     const g = simData.geometry;
     const rOuter = Math.max(g.dn_mm, g.d1_mm, g.d2_mm) * 0.53;
@@ -916,6 +879,56 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.restore();
   }
 
+  function drawShockDiamonds(w, h) {
+    const nodes = simData?.geometry?.shock_nodes;
+    if (!Array.isArray(nodes) || nodes.length === 0) return;
+
+    const g = simData.geometry;
+    const stepLen = nodes.length >= 2 ? Math.max(8, (nodes[1][0] - nodes[0][0]) * 0.44) : Math.max(8, g.dn_mm * 0.28);
+
+    ctx.save();
+    for (const node of nodes) {
+      const [xsMm, hsMm, amp] = node;
+      const alpha = Math.max(0.28, Math.min(0.92, amp));
+      const pL = toScreen(xsMm - stepLen, 0, w, h);
+      const pR = toScreen(xsMm + stepLen, 0, w, h);
+      const pT = toScreen(xsMm, hsMm, w, h);
+      const pB = toScreen(xsMm, -hsMm, w, h);
+      const pC = toScreen(xsMm, 0, w, h);
+
+      ctx.strokeStyle = `rgba(251, 191, 36, ${alpha.toFixed(2)})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(pL.px, pL.py);
+      ctx.lineTo(pT.px, pT.py);
+      ctx.lineTo(pR.px, pR.py);
+      ctx.lineTo(pB.px, pB.py);
+      ctx.closePath();
+      ctx.moveTo(pT.px, pT.py);
+      ctx.lineTo(pB.px, pB.py);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(254, 240, 138, ${Math.min(0.95, alpha + 0.1).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(pC.px, pC.py, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (w >= 540) {
+      const lbl = "Şok Elmasları (M > 1)";
+      ctx.font = "10px ui-monospace, monospace";
+      const tw = ctx.measureText(lbl).width;
+      const bx = w - tw - 14;
+      const by = h - 8;
+      ctx.fillStyle = "rgba(7, 17, 31, 0.85)";
+      ctx.fillRect(bx, by - 11, tw + 10, 14);
+      ctx.fillStyle = "#fbbf24";
+      ctx.textAlign = "left";
+      ctx.fillText(lbl, bx + 5, by);
+    }
+    ctx.restore();
+  }
+
   function drawVectors(w, h) {
     if (!showVectors || !simData?.grid || !simData?.summary) return;
     const { xs, ys, nx, ny, u, v, v_mag, cell_type } = simData.grid;
@@ -1095,9 +1108,10 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       profileCtx.stroke();
     }
 
-    for (const [xMark, label, col] of [
-      [g.x_seat_mm, "Sit", "rgba(148, 163, 184, 0.65)"],
-      [g.x_vc_mm, "VC", "rgba(251, 191, 36, 0.75)"],
+    const tightMarks = Math.abs(xToPx(g.x_vc_mm) - xToPx(g.x_seat_mm)) < 22;
+    for (const [xMark, label, col, align] of [
+      [g.x_seat_mm, "Sit", "rgba(148, 163, 184, 0.65)", tightMarks ? "right" : "center"],
+      [g.x_vc_mm, "VC", "rgba(251, 191, 36, 0.75)", tightMarks ? "left" : "center"],
     ]) {
       const mx = xToPx(xMark);
       profileCtx.save();
@@ -1110,8 +1124,9 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       profileCtx.setLineDash([]);
       profileCtx.fillStyle = col;
       profileCtx.font = "9px ui-monospace, monospace";
-      profileCtx.textAlign = "center";
-      profileCtx.fillText(label, mx, h - 5);
+      profileCtx.textAlign = align;
+      const lblX = align === "right" ? mx - 3 : (align === "left" ? mx + 3 : mx);
+      profileCtx.fillText(label, lblX, h - 5);
       profileCtx.restore();
     }
 
@@ -1202,6 +1217,105 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     profileCtx.restore();
   }
 
+  function renderRadialProfile() {
+    if (!radialCanvas || !radialCtx) return;
+    const w = radW || 230;
+    const h = radH || 126;
+    radialCtx.fillStyle = "#090d16";
+    radialCtx.fillRect(0, 0, w, h);
+
+    if (!simData?.grid || !simData?.geometry) {
+      radialCtx.fillStyle = "#64748b";
+      radialCtx.font = "10px sans-serif";
+      radialCtx.textAlign = "center";
+      radialCtx.fillText("u(r) bekleniyor…", w / 2, h / 2 + 4);
+      return;
+    }
+
+    const { xs, ys, nx, ny, u, cell_type } = simData.grid;
+    const g = simData.geometry;
+    const targetX = hoverWorldX !== null ? hoverWorldX : g.x_vc_mm;
+    const spanX = Math.max(1e-6, xs[nx - 1] - xs[0]);
+    const colI = Math.min(nx - 1, Math.max(0, Math.round(((targetX - xs[0]) / spanX) * (nx - 1))));
+    if (radialXLabel) {
+      radialXLabel.textContent = hoverWorldX !== null
+        ? `X=${xs[colI].toFixed(1)}mm`
+        : `VC (${xs[colI].toFixed(1)})`;
+    }
+
+    let uMin = 0;
+    let uMax = 1;
+    for (let j = 0; j < ny; j++) {
+      if (cell_type[j][colI] !== 0) {
+        const uv = u[j][colI];
+        if (uv < uMin) uMin = uv;
+        if (uv > uMax) uMax = uv;
+      }
+    }
+    const uSpan = Math.max(1.0, uMax - uMin);
+    const padL = 10;
+    const padR = 10;
+    const padT = 14;
+    const padB = 18;
+    const plotW = Math.max(10, w - padL - padR);
+    const plotH = Math.max(10, h - padT - padB);
+    const ySpan = Math.max(1e-6, ys[ny - 1] - ys[0]);
+    const yToPy = (yw) => padT + (1.0 - (yw - ys[0]) / ySpan) * plotH;
+    const uToPx = (uv) => padL + ((uv - uMin) / uSpan) * plotW;
+    const xZero = uToPx(0);
+
+    radialCtx.save();
+    for (let j = 0; j < ny - 1; j++) {
+      const pyA = yToPy(ys[j + 1]);
+      const pyB = yToPy(ys[j]);
+      const rowH = Math.max(1, pyB - pyA + 0.5);
+      if (cell_type[j][colI] === 0 && cell_type[j + 1][colI] === 0) {
+        radialCtx.fillStyle = "rgba(51, 65, 85, 0.42)";
+        radialCtx.fillRect(padL, pyA, plotW, rowH);
+        continue;
+      }
+      if (cell_type[j][colI] !== 0) {
+        const pxU = uToPx(u[j][colI]);
+        const isRev = u[j][colI] < 0;
+        radialCtx.fillStyle = isRev ? "rgba(192, 132, 252, 0.36)" : "rgba(56, 189, 248, 0.28)";
+        radialCtx.fillRect(Math.min(xZero, pxU), pyA, Math.max(1, Math.abs(pxU - xZero)), rowH);
+      }
+    }
+
+    radialCtx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+    radialCtx.lineWidth = 1;
+    radialCtx.setLineDash([3, 3]);
+    radialCtx.beginPath();
+    radialCtx.moveTo(xZero, padT);
+    radialCtx.lineTo(xZero, h - padB);
+    radialCtx.stroke();
+    radialCtx.setLineDash([]);
+
+    for (let j = 0; j < ny - 1; j++) {
+      if (cell_type[j][colI] === 0 || cell_type[j + 1][colI] === 0) continue;
+      const u0 = u[j][colI];
+      const u1 = u[j + 1][colI];
+      radialCtx.strokeStyle = (u0 < 0 || u1 < 0) ? "#c084fc" : "#38bdf8";
+      radialCtx.lineWidth = 1.8;
+      radialCtx.beginPath();
+      radialCtx.moveTo(uToPx(u0), yToPy(ys[j]));
+      radialCtx.lineTo(uToPx(u1), yToPy(ys[j + 1]));
+      radialCtx.stroke();
+    }
+
+    radialCtx.font = "9px ui-monospace, monospace";
+    radialCtx.fillStyle = uMin < -0.05 ? "#c084fc" : "#94a3b8";
+    radialCtx.textAlign = "left";
+    radialCtx.fillText(`${uMin.toFixed(1)}`, padL, h - 5);
+    radialCtx.fillStyle = "#94a3b8";
+    radialCtx.textAlign = "center";
+    radialCtx.fillText("0", xZero, h - 5);
+    radialCtx.fillStyle = "#7dd3fc";
+    radialCtx.textAlign = "right";
+    radialCtx.fillText(`${uMax.toFixed(1)} m/s`, w - padR, h - 5);
+    radialCtx.restore();
+  }
+
   let isVisible = true;
   let io = null;
   if (typeof IntersectionObserver !== "undefined") {
@@ -1258,6 +1372,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.restore();
       drawStreamlines(w, h);
       drawVortices(w, h);
+      drawShockDiamonds(w, h);
       drawGeometry(w, h);
       drawVectors(w, h);
       drawParticles(w, h, dt);
@@ -1314,6 +1429,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       hoverWorldX = null;
       hud.hidden = true;
       renderProfile();
+      renderRadialProfile();
       if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
       return;
     }
@@ -1360,6 +1476,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       zoneColor,
     );
     renderProfile();
+    renderRadialProfile();
     if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
   }
 
@@ -1367,6 +1484,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     hoverWorldX = null;
     if (hud) hud.hidden = true;
     renderProfile();
+    renderRadialProfile();
     if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
   }
 
@@ -1400,6 +1518,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       "#38bdf8",
     );
     renderProfile();
+    renderRadialProfile();
     if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
   }
 
@@ -1496,12 +1615,14 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   const handleResize = () => {
     syncCanvasSize();
     renderProfile();
+    renderRadialProfile();
     scheduleFrame();
   };
   window.addEventListener("resize", handleResize);
 
   scheduleFrame();
   renderProfile();
+  renderRadialProfile();
 
   return {
     update(data) {
@@ -1513,6 +1634,10 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       buildAxialProfile();
       updateColorbar();
       renderProfile();
+      renderRadialProfile();
+      if (shockChip) {
+        shockChip.hidden = !(Array.isArray(data?.geometry?.shock_nodes) && data.geometry.shock_nodes.length > 0);
+      }
       scheduleFrame();
       if (data?.summary) {
         const s = data.summary;

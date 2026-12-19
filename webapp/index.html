@@ -728,6 +728,11 @@
               <button type="button" class="flow2d-action-btn" id="flow2d-export-png" title="2D CFD kesitini PNG olarak indir">📷 PNG</button>
             </div>
           </div>
+          <div class="flow2d-scrub-bar">
+            <label class="flow2d-scrub-label" for="flow2d-opening">Canlı Açıklık Önizleme: <b id="flow2d-opening-val">%70.0</b></label>
+            <input type="range" id="flow2d-opening" min="5" max="100" step="1" value="70" aria-label="2D CFD canlı vana açıklığı yüzdesi">
+            <button type="button" class="flow2d-action-btn" id="flow2d-opening-reset" hidden title="Hesaplanan vana açıklığına dön">↺ Hesaba Dön</button>
+          </div>
           <div class="flow2d-canvas-wrap">
             <canvas id="flow2d-canvas" width="960" height="340" role="img" aria-label="2D Eksenel Akış Simülasyonu"></canvas>
             <div id="flow2d-hud" class="flow2d-hud" hidden></div>
@@ -747,18 +752,28 @@
             <div class="flow2d-cb-chips">
               <span class="flow2d-cb-chip"><i class="flow2d-chip-dot cav"></i>Kavitasyon (P ≤ Pv)</span>
               <span class="flow2d-cb-chip"><i class="flow2d-chip-dot wake"></i>Girdap (Wake)</span>
+              <span class="flow2d-cb-chip" id="flow2d-chip-shock" hidden><i class="flow2d-chip-dot shock"></i>Şok Dalgası (Mach &gt; 1)</span>
             </div>
           </div>
-          <div class="flow2d-profile-wrap">
-            <div class="flow2d-profile-head">
-              <span class="flow2d-profile-title">Eksenel Profil — Basınç Toparlanması &amp; Hız</span>
-              <div class="flow2d-profile-legend">
-                <span class="flow2d-prof-leg p"><i class="flow2d-leg-line p"></i>Statik Basınç P(x)</span>
-                <span class="flow2d-prof-leg v"><i class="flow2d-leg-line v"></i>Hız |V|(x)</span>
-                <span class="flow2d-prof-leg pv" id="flow2d-prof-pv-leg"><i class="flow2d-leg-line pv"></i>Buhar Basıncı Pv</span>
+          <div class="flow2d-charts-row">
+            <div class="flow2d-profile-wrap">
+              <div class="flow2d-profile-head">
+                <span class="flow2d-profile-title">Eksenel Profil — Basınç Toparlanması &amp; Hız</span>
+                <div class="flow2d-profile-legend">
+                  <span class="flow2d-prof-leg p"><i class="flow2d-leg-line p"></i>Statik Basınç P(x)</span>
+                  <span class="flow2d-prof-leg v"><i class="flow2d-leg-line v"></i>Hız |V|(x)</span>
+                  <span class="flow2d-prof-leg pv" id="flow2d-prof-pv-leg"><i class="flow2d-leg-line pv"></i>Buhar Basıncı Pv</span>
+                </div>
               </div>
+              <canvas id="flow2d-profile" width="960" height="126" role="img" aria-label="Eksenel Basınç ve Hız Profili"></canvas>
             </div>
-            <canvas id="flow2d-profile" width="960" height="126" role="img" aria-label="Eksenel Basınç ve Hız Profili"></canvas>
+            <div class="flow2d-radial-wrap">
+              <div class="flow2d-profile-head">
+                <span class="flow2d-profile-title">Radyal Hız u(r)</span>
+                <span class="flow2d-radial-x" id="flow2d-radial-x">VC</span>
+              </div>
+              <canvas id="flow2d-radial" width="230" height="126" role="img" aria-label="Radyal Hız Profili u(r)"></canvas>
+            </div>
           </div>
           <div class="flow2d-metrics" id="flow2d-metrics">
             <span class="f2d-tag">Giriş Hızı V₁: <b id="f2d-v1">-</b></span>

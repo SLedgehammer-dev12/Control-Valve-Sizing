@@ -34,6 +34,8 @@ const state = {
   surfaceViewer: null,
   flow2DViewer: null,
   flow2dType: "globe",
+  flow2dOpeningOverride: null,
+  flow2dOpeningTimer: null,
   pendingResult: null,
   revision: 0,
   pendingRecalc: false,
@@ -2348,8 +2350,25 @@ function inferValveType(data) {
   return manualType || "globe";
 }
 
+function syncFlow2DOpeningUi(calcOpeningPct) {
+  const slider = $("flow2d-opening");
+  const valEl = $("flow2d-opening-val");
+  const resetBtn = $("flow2d-opening-reset");
+  const activeOp = state.flow2dOpeningOverride ?? Number(calcOpeningPct ?? 70);
+  const clamped = Math.max(5, Math.min(100, Number(activeOp) || 70));
+  if (slider) slider.value = String(Math.round(clamped));
+  if (valEl) {
+    valEl.textContent = state.flow2dOpeningOverride != null
+      ? `%${clamped.toFixed(1)} (Önizleme)`
+      : `%${clamped.toFixed(1)}`;
+  }
+  if (resetBtn) resetBtn.hidden = state.flow2dOpeningOverride == null;
+}
+
 function renderVisuals(data) {
   if (data.visuals?.curve) renderCurve(data.visuals.curve);
+  state.flow2dOpeningOverride = null;
+  syncFlow2DOpeningUi(data.opening_percent);
   updateFlow2D(data);
   if (!state.three) return;
   const openingPct = data.visuals?.surface?.operating?.opening_pct ?? data.opening_percent ?? 0;
@@ -2382,7 +2401,7 @@ async function updateFlow2D(data) {
         ?? data.flow_rate_m3_h
         ?? data.fluid?.flow_m3h
       ) || 25.0,
-      opening_pct: Number(data.opening_percent) || 70.0,
+      opening_pct: Number(state.flow2dOpeningOverride ?? data.opening_percent) || 70.0,
       fl: Number(data.vendor?.FL ?? data.fluid?.vendor_fl ?? data.intermediate_values?.FL_valve_only ?? data.fl) || 0.90,
       is_choked: Boolean(data.is_choked),
       fluid_type: data.service || state.service || "liquid",
@@ -3704,9 +3723,35 @@ async function init() {
       if (state.pendingResult) {
         updateFlow2D(state.pendingResult);
         if (state.three) {
-          const openingPct = state.pendingResult.visuals?.surface?.operating?.opening_pct ?? state.pendingResult.opening_percent ?? 0;
+          const openingPct = state.flow2dOpeningOverride ?? state.pendingResult.visuals?.surface?.operating?.opening_pct ?? state.pendingResult.opening_percent ?? 0;
           loadValveMesh(state.pendingResult.valve_dn_mm, openingPct, inferValveType(state.pendingResult));
         }
+      }
+    });
+    $("flow2d-opening")?.addEventListener("input", (e) => {
+      state.flow2dOpeningOverride = Number(e.target.value);
+      syncFlow2DOpeningUi(state.pendingResult?.opening_percent ?? 70);
+      if (state.flow2dOpeningTimer) clearTimeout(state.flow2dOpeningTimer);
+      state.flow2dOpeningTimer = setTimeout(() => {
+        if (!state.pendingResult) return;
+        updateFlow2D(state.pendingResult);
+        if (state.three) {
+          loadValveMesh(state.pendingResult.valve_dn_mm, state.flow2dOpeningOverride, inferValveType(state.pendingResult));
+        }
+      }, 60);
+    });
+    $("flow2d-opening-reset")?.addEventListener("click", () => {
+      state.flow2dOpeningOverride = null;
+      if (state.flow2dOpeningTimer) {
+        clearTimeout(state.flow2dOpeningTimer);
+        state.flow2dOpeningTimer = null;
+      }
+      if (!state.pendingResult) return;
+      syncFlow2DOpeningUi(state.pendingResult.opening_percent);
+      updateFlow2D(state.pendingResult);
+      if (state.three) {
+        const openingPct = state.pendingResult.visuals?.surface?.operating?.opening_pct ?? state.pendingResult.opening_percent ?? 0;
+        loadValveMesh(state.pendingResult.valve_dn_mm, openingPct, inferValveType(state.pendingResult));
       }
     });
     await calculate(true);
