@@ -2,6 +2,19 @@
 
 Sürüm bazlı what's new ve release notları için `docs/releases/` dizinine bakın.
 
+## [3.7.0] - 2026-12-19
+
+### Added
+- **Upgraded 2D CFD Axial Cross-Section (`flow_2d_model.py`, `webapp/flow_2d_viewer.js`, `webapp/index.html`, `webapp/styles.css`)**: Added calibrated gradient colorbar (`velocity` in m/s, `pressure` in bar(a) with liquid $P_v$ marker, `mach` index), synchronized axial static pressure $P(x)$ and peak velocity $|V|(x)$ profile plot (`#flow2d-profile`) with `Sit`/`VC` markers and flashing/cavitation shading, dual-canvas synchronized crosshair & HUD, CAD cutaway pipe walls with 45° hatch, flange collars, valve stem, perforated cage ports (`angle_cage`), inlet chevrons, RK2 midpoint streamlines, velocity vector overlay, 5-point comet particle trails, cavitation micro-bubbles, play/pause toggle, composite PNG export, and formatted `Mach_max` / `Re₁` badges (`pv_bar` and `fluid_type` in `Flow2DSummary`).
+- **Distinct 3D Valve Body Geometries (`valve_3d.py`)**: Preserved the 8-part `"globe"` contract while adding dedicated 3D meshes and flow direction arrows for `"butterfly"`, `"ball"`, and `"angle_cage"` (with alias normalization, `dn_mm` scaling, `mountedMeshKey` caching, and `webglcontextrestored` handling in `webapp/app.js`).
+
+### Fixed
+- **3-Phase Deep Audit Remediation**:
+  - **2D Flow & Thermodynamics (`flow_2d_model.py`, `joule_thomson.py`, `fluid_properties.py`)**: Fixed inverted `globe`/`angle_cage` plug kinematics, compressible gas/steam choked $P_{vc}$ floor and sonic speed clamps, contraction coefficient correlation, smooth `ball` outlet profile recovery, `Ammonia`/`NH3` J-T lookup & strict pure-H₂/He fallback regex, supercritical CO₂ gas phase check, liquid preset phase diagnostics, `_wilson_k_values` low-temperature guard, and Amagat liquid mixture density fallback.
+  - **Sizing, Safety, Material & Reporting (`valve_sizing.py`, `two_phase.py`, `multi_case.py`, `actuator_sizing.py`, `valve_selection.py`, `packing_emissions.py`, `trim_guidance.py`, `datasheet_isa20.py`, `reporting.py`)**: Stored `Pv`/`Pc` in `size_liquid_valve`, guarded `FL <= 1.0` / `Fd <= 1.0` and `z_out` before `c_out` in gas/steam, aligned `cavitation_severity` (`sigma <= 1.0`), sized `design_split_range_valves` by `required_cv`, clamped negative actuator thrusts, updated `derated_mawp_bar` high-temp limits (`WCB`/`WC6`), narrowed `sour` matching, raised multi-stage trim cap to 12 stages, normalized ISA-20 `service_type`, and completed 4-point curve tables + lazy `FPDF` import in `reporting.py`.
+  - **API, Launcher, Project I/O & UIs (`api.py`, `app_web_launcher.py`, `project_io.py`, `app_desktop.py`, `app_web.py`, `webapp/`)**: Migrated API size/security middleware to pure ASGI, wired `rangeability` and catalog defaults across endpoints, hardened recursive `NaN`/`Inf` rejection in `project_io.py`, hardened launcher stream/port/proxy handling, wired Desktop margin/characteristic traces, fixed Streamlit installed curve / `asdict` caching & removed external fonts, fixed Webapp light-theme contrast, ARIA roles, Service Worker `cvs-static-v9`, pill label collisions, `"Y: Bağıl Debi"` clipping, and `390x844` mobile layout (`0px` horizontal overflow verified in live browser).
+- **Verification**: Expanded test suite to 802 passing pytest tests (94.71% total coverage, `flow_2d_model.py` at 100%), 2/2 JS unit tests, 52/52 industrial scenarios, 12/12 IEC benchmarks, `ruff check .` & `mypy` clean, and live Chromium UI/3D/2D verification.
+
 ## [3.6.0] - 2026-12-07
 
 ### Added

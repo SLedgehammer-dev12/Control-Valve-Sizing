@@ -1,4 +1,4 @@
-# Control Valve Sizing v3.6.0
+# Control Valve Sizing v3.7.0
 
 IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
@@ -6,20 +6,17 @@ IEC 60534 / ISA tabanlı kontrol vanası boyutlandırma uygulaması.
 
 ## Bu sürümde yeni
 
-### Üretici Bültenleriyle Doğrulanmış Vana Katalogları (`vendor_catalog.py`)
-- **Satır Bazlı $C_v$ / $F_L$ / $x_T$ Güncellemeleri**: Masoneilan (Camflex II 35002 & 21000), SAMSON (Type 3241 T 8012/T 8015), ARCA (ECOTROL 8C/6N), Flowserve Valtek (Mark One), Valmet/Neles (G-Series, R-Series, Neldisc), Fisher (8560/8580 CL150) ve WuZhong (HCB/CV3000) katalogları güncel teknik bültenlere göre güncellendi.
-- **Geometrik DN250–DN1000 Ölçekleme & Küçük Çaplar**: Döner vanalarda kaybolan DN250/DN300 boyutları ve fiziksel olmayan $C_v$ sıçramaları geometrik $DN^2$ ölçeklemesiyle giderildi; DN15/DN20 boyutları, `default_characteristic`, `rangeability` ve `"USA / Global"` / `"Europe / Global"` bölge filtreleri eklendi.
+### Geliştirilmiş 2D Eksenel Akış Kesiti (CFD Simülasyonu)
+- **Kalibre Renk Ölçeği & Eksenel Profil**: Aktif katmana duyarlı (`velocity` m/s, sıvıda $P_v$ işaretçili `pressure` bar(a), `mach`) kalibre renk ölçeği ile senkronize **Statik Basınç $P(x)$ / Tepe Hız $|V|(x)$** profil grafiği (`#flow2d-profile`, `Sit`/`VC` işaretçileri ve $P(x) \le P_v$ kavitasyon bölgesi dolgu vurgusu) eklendi; iki kanvas arasında senkron imleç ve HUD sağlandı.
+- **CAD Kesiti & Akış Katmanları**: 45° taralı boru et kalınlığı, flanş yakaları, vana mili, kafesli trim (`angle_cage`) port slotları, giriş yönü okları, RK2 orta nokta akım çizgileri, hız vektörü katmanı, 5 noktalı kuyruklu parçacık izleri ve kavitasyon mikro-kabarcıkları eklendi; Oynat/Duraklat, kompozit PNG dışa aktarma (`flow_2d_cfd_<tip>.png`), `Mach_max` ve `Re₁` metrikleri eklendi (`flow_2d_model.py`, `webapp/flow_2d_viewer.js`).
 
-### Hesaplama Motorları & Mühendislik Doğruluğu
-- **ISA-20 PSV & API 14E Düzeltmeleri**: `datasheet_isa20.py` ↔ `safety_piping.py` anahtar uyuşmazlığı giderildi (H₂ ve yüksek basınçlı buhardaki 3×–4× eksik PSV yükü düzeltildi); API 14E kontrolü çıkış yoğunluğu ($\rho_2$) ve iki fazlı flashing hızıyla hizalandı.
-- **Buhar, Flashing & Termodinamik**: `size_steam_valve` alt-soğutulmuş/süperkritik koruması + `fp > 0`, entegre Clausius-Clapeyron + $T_2$ buhar yoğunluğu, CoolProp viskozite izolasyonu & `@lru_cache` kopya güvenliği, ASME B16.34 malzeme bazlı MAWP / WCB MDMT uyarıları ve ANSI/FCI 70-2 Sınıf VI kabarcık tablosu, J-T H₂ işareti, Schedule 40 et kalınlığı ve gerçek gaz ses hızı ($Z$) eklendi.
-
-### 3D Görünüm, 2D CFD, API & Kullanıcı Arayüzleri
-- **3D & 2D Görselleştirme**: `valve_3d.py` `_sphere` üçgenleme/normal ve `_cylinder` kapak normalleri düzeltildi; `/api/valve-mesh` DN1000'e çıkarıldı; Three.js `BoxGeometry` bellek sızıntısı ve `webglcontextlost` koruması ile `flow_2d_viewer.js` ekran dışı 60 FPS duraklatması (`IntersectionObserver`) eklendi.
-- **Web, Masaüstü & Streamlit**: Web UI'daki `NaN kN` aktüatör itme hatası, flashing/kavitasyon servis ayrımı, `#diag-jt`, proje JSON `Pv`/`Pc` birim dönüşümü, açık tema kontrastı + WCAG `:focus-visible`/ARIA, Safari preset filtresi, Desktop `readonly`/kayıt/debounce ve Streamlit `<= 0 bar(g)` gösterge basıncı düzeltildi.
+### 3D Vana Geometri Çeşitliliği & 3 Fazlı Denetim Düzeltmeleri
+- **3D Vana Modelleri (`valve_3d.py`)**: `"globe"` modeli için 8 parçalı uyumluluk korunurken `"butterfly"`, `"ball"` ve `"angle_cage"` için özgün 3D geometriler, akış yönü oku, Webapp'te DN ölçekleme ve `webglcontextrestored` kurtarma eklendi.
+- **Hesaplama Motorları & Termodinamik**: Ters globe/angle_cage 2D klape kinematiği, sıkıştırılabilir boğulmuş $P_{vc}$ / ses hızı sınırları, `Ammonia` / saf H₂-He J-T kuralı, süperkritik CO₂ faz teşhisi, sıvıda `Pv`/`Pc` ve `FL`/`Fd` koruma sınırları, `cavitation_severity` (`sigma <= 1.0`), `design_split_range_valves` (`required_cv` bazlı), çok kademeli kavitasyon üst sınırı (12), ASME B16.34 yüksek sıcaklık MAWP düşümü ve `reporting.py` 4 noktalı eğri + tembel `FPDF` içe aktarımı düzeltildi.
+- **API, Başlatıcı & Arayüzler**: Pure ASGI güvenlik/boyut ara katmanı, `project_io.py` özyinelemeli `NaN`/`Infinity` engeli, Desktop/Streamlit/Webapp tutarlılığı, açık tema kontrastı, WCAG/ARIA erişilebilirliği ve canlı tarayıcıda doğrulanan `390x844` sıfır yatay taşmalı mobil düzen sağlandı (`Service Worker cvs-static-v9`).
 
 ### Test ve Doğrulama
-- **Pytest**: 796/796 test %100 başarılı + JS birim testleri (2/2) + `ruff check .` 0 hata.
+- **Pytest**: 802/802 test %100 başarılı (%94.71 toplam kapsama, `flow_2d_model.py` %100) + JS birim testleri (2/2) + `verify_50_scenarios.py` (52/52) + `verify_scenarios.py` (12/12) + `ruff` ve `mypy` temiz + canlı tarayıcı doğrulaması.
 
 ---
 
