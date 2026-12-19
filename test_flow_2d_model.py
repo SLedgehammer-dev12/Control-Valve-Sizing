@@ -258,3 +258,123 @@ def test_flow_2d_gas_choked_physics_and_aliases():
         assert res_alias.summary.valve_type == canonical
         assert res_alias.summary.fluid_type == "liquid"
         assert res_alias.summary.pv_bar == 0.02
+
+
+def test_flow_2d_smooth_transitions_across_flanges():
+    for vtype in ("globe", "butterfly", "ball", "angle_cage"):
+        res = simulate_flow_2d(
+            d1_mm=80.0,
+            d2_mm=80.0,
+            dn_mm=50.0,
+            p1_bar=8.0,
+            p2_bar=5.0,
+            pv_bar=0.023,
+            density_kg_m3=998.0,
+            flow_rate_m3_h=25.0,
+            opening_pct=65.0,
+            valve_type=vtype,
+        )
+        xs = res.grid.xs
+        flange_indices = []
+        for x_target in (res.geometry.x_flange_in_mm, res.geometry.x_flange_out_mm):
+            nearest_i = min(range(len(xs)), key=lambda idx: abs(xs[idx] - x_target))
+            flange_indices.extend([max(1, nearest_i - 1), nearest_i, min(len(xs) - 1, nearest_i + 1)])
+
+        v_scale = max(1.0, res.summary.vena_contracta_velocity_m_s)
+        p_span = max(0.1, res.summary.p1_bar - res.summary.min_pressure_bar)
+        for i in set(flange_indices):
+            for j in range(res.grid.ny):
+                if res.grid.cell_type[j][i] != 0 and res.grid.cell_type[j][i - 1] != 0:
+                    dv = abs(res.grid.v_mag[j][i] - res.grid.v_mag[j][i - 1])
+                    dp = abs(res.grid.p[j][i] - res.grid.p[j][i - 1])
+                    assert dv / v_scale < 0.22
+                    assert dp / p_span < 0.18
+
+    res_steam = simulate_flow_2d(
+        d1_mm=80.0,
+        d2_mm=100.0,
+        dn_mm=50.0,
+        p1_bar=15.0,
+        p2_bar=4.0,
+        pv_bar=0.0,
+        density_kg_m3=7.5,
+        flow_rate_m3_h=120.0,
+        opening_pct=70.0,
+        is_choked=True,
+        fluid_type="steam",
+        sonic_velocity_m_s=480.0,
+    )
+    assert res_steam.summary.fluid_type == "steam"
+    assert res_steam.summary.outlet_velocity_m_s > res_steam.summary.inlet_velocity_m_s
+
+
+def test_flow_2d_vortex_rotation_and_cores():
+    for vtype in ("globe", "ball"):
+        res = simulate_flow_2d(
+            d1_mm=50.0,
+            d2_mm=50.0,
+            dn_mm=50.0,
+            p1_bar=8.0,
+            p2_bar=5.0,
+            pv_bar=0.02,
+            density_kg_m3=998.0,
+            flow_rate_m3_h=25.0,
+            opening_pct=50.0,
+            valve_type=vtype,
+        )
+        assert len(res.geometry.vortex_cores) == 1
+        xv, yv, _ax, ay, gamma, _strength = res.geometry.vortex_cores[0]
+        assert gamma > 0.0
+        assert any(2 in row for row in res.grid.cell_type)
+        i_eye = min(range(res.grid.nx), key=lambda idx: abs(res.grid.xs[idx] - xv))
+        j_above = [j for j in range(res.grid.ny) if res.grid.cell_type[j][i_eye] != 0 and res.grid.ys[j] > yv + 0.2 * ay]
+        j_below = [j for j in range(res.grid.ny) if res.grid.cell_type[j][i_eye] != 0 and res.grid.ys[j] < yv - 0.5 * ay]
+        assert j_above and min(res.grid.u[j][i_eye] for j in j_above) < 0.0
+        assert j_below and max(res.grid.u[j][i_eye] for j in j_below) > 0.0
+
+    res_bfly = simulate_flow_2d(
+        d1_mm=80.0,
+        d2_mm=80.0,
+        dn_mm=80.0,
+        p1_bar=6.0,
+        p2_bar=4.5,
+        pv_bar=0.02,
+        density_kg_m3=998.0,
+        flow_rate_m3_h=50.0,
+        opening_pct=45.0,
+        valve_type="butterfly",
+    )
+    assert len(res_bfly.geometry.vortex_cores) == 2
+    assert res_bfly.geometry.vortex_cores[0][4] < 0.0
+    assert res_bfly.geometry.vortex_cores[1][4] > 0.0
+    i_bf = min(range(res_bfly.grid.nx), key=lambda idx: abs(res_bfly.grid.xs[idx] - res_bfly.geometry.vortex_cores[0][0]))
+    j_mid = res_bfly.grid.ny // 2
+    assert res_bfly.grid.u[j_mid][i_bf] < 0.0
+
+    res_cage = simulate_flow_2d(
+        d1_mm=50.0,
+        d2_mm=50.0,
+        dn_mm=50.0,
+        p1_bar=10.0,
+        p2_bar=5.0,
+        pv_bar=0.02,
+        density_kg_m3=998.0,
+        flow_rate_m3_h=25.0,
+        opening_pct=65.0,
+        valve_type="angle_cage",
+    )
+    assert res_cage.geometry.vortex_cores == []
+
+    res_diff = simulate_flow_2d(
+        d1_mm=50.0,
+        d2_mm=100.0,
+        dn_mm=50.0,
+        p1_bar=10.0,
+        p2_bar=5.0,
+        pv_bar=0.02,
+        density_kg_m3=998.0,
+        flow_rate_m3_h=25.0,
+        opening_pct=65.0,
+        valve_type="angle_cage",
+    )
+    assert len(res_diff.geometry.vortex_cores) >= 2

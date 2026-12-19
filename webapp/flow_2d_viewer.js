@@ -134,28 +134,111 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     };
   }
 
-  function spawnParticle(g, progress = 0.0) {
+  function nearestFluidY(x, y) {
+    if (!simData?.grid) return y;
+    const { xs, ys, nx, ny, cell_type } = simData.grid;
+    const spanX = Math.max(1e-6, xs[nx - 1] - xs[0]);
+    const spanY = Math.max(1e-6, ys[ny - 1] - ys[0]);
+    const i = Math.min(nx - 1, Math.max(0, Math.round(((x - xs[0]) / spanX) * (nx - 1))));
+    const j0 = Math.min(ny - 1, Math.max(0, Math.round(((y - ys[0]) / spanY) * (ny - 1))));
+    if (cell_type[j0][i] !== 0) return ys[j0];
+    const signPrimary = y >= 0 ? 1 : -1;
+    for (let d = 1; d < ny; d++) {
+      for (const s of [signPrimary, -signPrimary]) {
+        const jr = j0 + s * d;
+        if (jr >= 0 && jr < ny && cell_type[jr][i] !== 0) return ys[jr];
+      }
+    }
+    return 0;
+  }
+
+  function advanceAlongFlow(x, y, stepDist, wakeTicks = 0) {
+    const f1 = sampleField(x, y);
+    if (f1.cell === 0) {
+      const ty = nearestFluidY(x, y);
+      const dy = Math.max(-stepDist * 1.8, Math.min(stepDist * 1.8, ty - y));
+      return { x: x + stepDist * 0.55, y: y + dy, wake: false };
+    }
+
+    let ux1 = f1.vm >= 1e-4 ? f1.u / f1.vm : 1.0;
+    let uy1 = f1.vm >= 1e-4 ? f1.v / f1.vm : 0.0;
+    if (wakeTicks > 95) {
+      const esc = Math.min(0.65, (wakeTicks - 95) * 0.015);
+      const targetJetY = nearestFluidY(x + stepDist, -Math.abs(y) * 0.2);
+      const pullY = targetJetY === y ? 0 : Math.sign(targetJetY - y);
+      ux1 = ux1 * (1 - esc) + esc * 1.0;
+      uy1 = uy1 * (1 - esc) + esc * 0.55 * pullY;
+      const n1 = Math.hypot(ux1, uy1) || 1.0;
+      ux1 /= n1;
+      uy1 /= n1;
+    }
+
+    const mx = x + ux1 * stepDist * 0.5;
+    const my = y + uy1 * stepDist * 0.5;
+    const f2 = sampleField(mx, my);
+    let ux2 = (f2.cell !== 0 && f2.vm >= 1e-4) ? f2.u / f2.vm : ux1;
+    let uy2 = (f2.cell !== 0 && f2.vm >= 1e-4) ? f2.v / f2.vm : uy1;
+    if (wakeTicks > 95) {
+      const esc = Math.min(0.65, (wakeTicks - 95) * 0.015);
+      const targetJetY = nearestFluidY(mx + stepDist, -Math.abs(my) * 0.2);
+      const pullY = targetJetY === my ? 0 : Math.sign(targetJetY - my);
+      ux2 = ux2 * (1 - esc) + esc * 1.0;
+      uy2 = uy2 * (1 - esc) + esc * 0.55 * pullY;
+      const n2 = Math.hypot(ux2, uy2) || 1.0;
+      ux2 /= n2;
+      uy2 /= n2;
+    }
+
+    let nx = x + ux2 * stepDist;
+    let ny = y + uy2 * stepDist;
+    const g = simData?.geometry;
+    if (g && nx < g.x_outlet_mm && sampleField(nx, ny).cell === 0) {
+      const targetY = nearestFluidY(nx, y);
+      const dyGuide = Math.max(-stepDist * 1.8, Math.min(stepDist * 1.8, targetY - y));
+      ny = y + dyGuide;
+      if (sampleField(nx, ny).cell === 0) {
+        nx = x + Math.max(stepDist * 0.25, ux2 * stepDist * 0.35);
+        const targetNow = nearestFluidY(nx, y);
+        ny = y + Math.max(-stepDist * 2.2, Math.min(stepDist * 2.2, targetNow - y));
+      }
+    }
+    return { x: nx, y: ny, wake: f1.cell === 2 };
+  }
+
+  function spawnParticle(g, progress = 0.0, preferVortex = false) {
     const r1 = g.d1_mm / 2.0;
     const xIn = g.x_inlet_mm;
     const xOut = g.x_outlet_mm;
-    let x = xIn + (xOut - xIn) * progress;
-    let y = (Math.random() * 1.84 - 0.92) * (r1 * 0.88);
-    if (simData?.grid) {
+    let x = xIn + 0.5 + Math.max(0, xOut - xIn - 0.5) * progress;
+    let y = (Math.random() * 1.76 - 0.88) * r1;
+    const cores = g.vortex_cores || [];
+    if (preferVortex && cores.length > 0) {
+      const core = cores[Math.floor(Math.random() * cores.length)];
+      const [xv, yv, ax, ay, gamma] = core;
+      x = Math.max(xIn + 1.0, Math.min(xOut - 1.0, xv - ax * (0.25 + Math.random() * 0.35)));
+      y = yv + gamma * ay * (0.25 + Math.random() * 0.45);
+      if (simData?.grid && sampleField(x, y).cell === 0) {
+        y = nearestFluidY(x, y);
+      }
+    } else if (simData?.grid) {
+      let placed = false;
       for (let attempt = 0; attempt < 12; attempt++) {
-        const candX = xIn + (xOut - xIn) * progress;
-        const candY = (Math.random() * 1.84 - 0.92) * (r1 * 0.88);
-        if (sampleField(candX, candY).cell !== 0) {
-          x = candX;
+        const candY = (Math.random() * 1.76 - 0.88) * r1;
+        if (sampleField(x, candY).cell !== 0) {
           y = candY;
+          placed = true;
           break;
         }
       }
+      if (!placed) y = nearestFluidY(x, y);
     }
     return {
       x,
       y,
-      life: Math.random() * 120,
-      maxLife: 90 + Math.random() * 110,
+      age: 0,
+      maxAge: 3600,
+      wakeTicks: 0,
+      shearSeeded: preferVortex,
       prevX: x,
       prevY: y,
       trail: [{ x, y }],
@@ -167,7 +250,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     if (!simData?.geometry) return;
     const g = simData.geometry;
     for (let k = 0; k < count; k++) {
-      particles.push(spawnParticle(g, Math.random()));
+      particles.push(spawnParticle(g, Math.random(), k % 8 === 0));
     }
   }
 
@@ -177,24 +260,23 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     const g = simData.geometry;
     const xIn = g.x_inlet_mm;
     const xOut = g.x_outlet_mm;
-    const ds = Math.max(0.5, (xOut - xIn) / 160);
+    const ds = Math.max(0.5, (xOut - xIn) / 180);
 
     for (const seed of simData.streamline_seeds) {
       let x = seed[0];
-      let y = seed[1];
+      let y = sampleField(x, seed[1]).cell !== 0 ? seed[1] : nearestFluidY(x, seed[1]);
       const pts = [[x, y]];
-      for (let step = 0; step < 190; step++) {
-        const f1 = sampleField(x, y);
-        if (f1.cell === 0 || f1.vm < 1e-4) break;
-        const ux1 = f1.u / f1.vm;
-        const uy1 = f1.v / f1.vm;
-        const mx = x + ux1 * ds * 0.5;
-        const my = y + uy1 * ds * 0.5;
-        const f2 = sampleField(mx, my);
-        if (f2.cell === 0 || f2.vm < 1e-4) break;
-        x += (f2.u / f2.vm) * ds;
-        y += (f2.v / f2.vm) * ds;
-        if (x < xIn || x > xOut) break;
+      let wakeTicks = 0;
+      for (let step = 0; step < 260; step++) {
+        const next = advanceAlongFlow(x, y, ds, wakeTicks);
+        wakeTicks = next.wake ? wakeTicks + 1 : Math.max(0, wakeTicks - 2);
+        x = next.x;
+        y = next.y;
+        if (x < xIn) break;
+        if (x >= xOut) {
+          pts.push([xOut, y]);
+          break;
+        }
         pts.push([x, y]);
       }
       if (pts.length >= 2) streamlines.push(pts);
@@ -338,10 +420,30 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       const f = (t - 0.5) / 0.5;
       return [Math.round(200 + 55 * f), Math.round(240 - 190 * f), Math.round(200 - 170 * f), 255];
     }
-    if (t >= 0.92) return [239, 68, 68, 255];
-    if (t >= 0.75) return [249, 115, 22, 255];
-    if (t >= 0.5) return [234, 179, 8, 255];
-    return [34, Math.round(130 + t * 125), 245, 255];
+    if (layer === "mach") {
+      const stops = [
+        [0.0, [34, 130, 245]],
+        [0.50, [56, 220, 235]],
+        [0.75, [234, 179, 8]],
+        [0.92, [249, 115, 22]],
+        [1.0, [239, 68, 68]],
+      ];
+      for (let k = 0; k < stops.length - 1; k++) {
+        const [t0, c0] = stops[k];
+        const [t1, c1] = stops[k + 1];
+        if (t <= t1) {
+          const f = (t - t0) / Math.max(1e-5, t1 - t0);
+          return [
+            Math.round(c0[0] + (c1[0] - c0[0]) * f),
+            Math.round(c0[1] + (c1[1] - c0[1]) * f),
+            Math.round(c0[2] + (c1[2] - c0[2]) * f),
+            255,
+          ];
+        }
+      }
+      return [239, 68, 68, 255];
+    }
+    return [34, 130, 245, 255];
   }
 
   function updateColorbar() {
@@ -357,7 +459,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     if (activeLayer === "pressure") {
       cbBar.style.background = "linear-gradient(90deg, rgb(30, 90, 230), rgb(200, 240, 200), rgb(255, 50, 30))";
     } else if (activeLayer === "mach") {
-      cbBar.style.background = "linear-gradient(90deg, rgb(34, 130, 245) 0%, rgb(34, 240, 245) 49%, rgb(234, 179, 8) 50%, rgb(249, 115, 22) 75%, rgb(239, 68, 68) 92%)";
+      cbBar.style.background = "linear-gradient(90deg, rgb(34, 130, 245) 0%, rgb(56, 220, 235) 50%, rgb(234, 179, 8) 75%, rgb(249, 115, 22) 92%, rgb(239, 68, 68) 100%)";
     } else {
       cbBar.style.background = "linear-gradient(90deg, rgb(15, 40, 160), rgb(30, 180, 235), rgb(60, 235, 100), rgb(245, 190, 20), rgb(255, 40, 10))";
     }
@@ -388,6 +490,9 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     }
 
     const { minVal, maxVal } = getLayerRange();
+    const pvBar = Number(simData.summary?.pv_bar ?? 0);
+    const pMinBar = Number(simData.summary?.min_pressure_bar ?? minVal);
+    const cavSpan = Math.max(0.05, pvBar - pMinBar + 0.02);
     const buf = heatmapImgData.data;
     for (let rowY = 0; rowY < ny; rowY++) {
       const j = ny - 1 - rowY;
@@ -401,17 +506,26 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
           buf[idx + 1] = 0;
           buf[idx + 2] = 0;
           buf[idx + 3] = 0;
-        } else if (cType === 3) {
-          buf[idx] = 165;
-          buf[idx + 1] = 243;
-          buf[idx + 2] = 252;
-          buf[idx + 3] = 235;
         } else {
           const [r, g, b, a] = getColormapRgba(valRow[i], minVal, maxVal, activeLayer);
-          buf[idx] = r;
-          buf[idx + 1] = g;
-          buf[idx + 2] = b;
-          buf[idx + 3] = a;
+          if (cType === 3) {
+            const deficit = Math.max(0, pvBar - grid.p[j][i]);
+            const cavBlend = Math.min(0.88, 0.35 + 0.53 * (deficit / cavSpan));
+            buf[idx] = Math.round(r * (1 - cavBlend) + 165 * cavBlend);
+            buf[idx + 1] = Math.round(g * (1 - cavBlend) + 243 * cavBlend);
+            buf[idx + 2] = Math.round(b * (1 - cavBlend) + 252 * cavBlend);
+            buf[idx + 3] = 250;
+          } else if (cType === 2) {
+            buf[idx] = Math.round(r * 0.86 + 167 * 0.14);
+            buf[idx + 1] = Math.round(g * 0.86 + 139 * 0.14);
+            buf[idx + 2] = Math.round(b * 0.86 + 250 * 0.14);
+            buf[idx + 3] = a;
+          } else {
+            buf[idx] = r;
+            buf[idx + 1] = g;
+            buf[idx + 2] = b;
+            buf[idx + 3] = a;
+          }
         }
       }
     }
@@ -450,6 +564,64 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.lineTo(sx + 24, h);
     }
     ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawVortices(w, h) {
+    const cores = simData?.geometry?.vortex_cores;
+    if (!showStreamlines || !Array.isArray(cores) || cores.length === 0) return;
+
+    ctx.save();
+    for (const core of cores) {
+      const [xv, yv, ax, ay, gamma, strength] = core;
+      const alpha = Math.max(0.24, Math.min(0.75, 0.58 * strength));
+      ctx.strokeStyle = `rgba(196, 181, 253, ${alpha.toFixed(2)})`;
+      ctx.fillStyle = `rgba(216, 180, 254, ${Math.min(0.9, alpha + 0.18).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+
+      for (const rScale of [0.36, 0.66, 0.94]) {
+        const pts = [];
+        const steps = 32;
+        for (let k = 0; k <= steps; k++) {
+          const theta = (k / steps) * Math.PI * 2 * (gamma >= 0 ? 1 : -1);
+          const wx = xv + ax * rScale * Math.cos(theta);
+          const wy = yv + ay * rScale * Math.sin(theta);
+          if (sampleField(wx, wy).cell !== 0) {
+            pts.push(toScreen(wx, wy, w, h));
+          } else if (pts.length > 0) {
+            break;
+          }
+        }
+        if (pts.length < 4) continue;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].px, pts[0].py);
+        for (let k = 1; k < pts.length; k++) {
+          ctx.lineTo(pts[k].px, pts[k].py);
+        }
+        ctx.stroke();
+
+        const midIdx = Math.floor(pts.length * 0.45);
+        if (midIdx > 0 && midIdx < pts.length) {
+          const pPrev = pts[midIdx - 1];
+          const pCurr = pts[midIdx];
+          const ang = Math.atan2(pCurr.py - pPrev.py, pCurr.px - pPrev.px);
+          const head = 4.2;
+          ctx.beginPath();
+          ctx.moveTo(pCurr.px, pCurr.py);
+          ctx.lineTo(pCurr.px - head * Math.cos(ang - 0.55), pCurr.py - head * Math.sin(ang - 0.55));
+          ctx.moveTo(pCurr.px, pCurr.py);
+          ctx.lineTo(pCurr.px - head * Math.cos(ang + 0.55), pCurr.py - head * Math.sin(ang + 0.55));
+          ctx.stroke();
+        }
+      }
+
+      const eye = toScreen(xv, yv, w, h);
+      if (sampleField(xv, yv).cell !== 0) {
+        ctx.beginPath();
+        ctx.arc(eye.px, eye.py, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.restore();
   }
 
@@ -686,6 +858,64 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.restore();
   }
 
+  function drawVortices(w, h) {
+    const cores = simData?.geometry?.vortex_cores;
+    if (!showStreamlines || !Array.isArray(cores) || cores.length === 0) return;
+
+    ctx.save();
+    for (const core of cores) {
+      const [xv, yv, ax, ay, gamma, strength] = core;
+      const alpha = Math.max(0.24, Math.min(0.75, 0.58 * strength));
+      ctx.strokeStyle = `rgba(196, 181, 253, ${alpha.toFixed(2)})`;
+      ctx.fillStyle = `rgba(216, 180, 254, ${Math.min(0.9, alpha + 0.18).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+
+      for (const rScale of [0.36, 0.66, 0.94]) {
+        const pts = [];
+        const steps = 32;
+        for (let k = 0; k <= steps; k++) {
+          const theta = (k / steps) * Math.PI * 2 * (gamma >= 0 ? 1 : -1);
+          const wx = xv + ax * rScale * Math.cos(theta);
+          const wy = yv + ay * rScale * Math.sin(theta);
+          if (sampleField(wx, wy).cell !== 0) {
+            pts.push(toScreen(wx, wy, w, h));
+          } else if (pts.length > 0) {
+            break;
+          }
+        }
+        if (pts.length < 4) continue;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].px, pts[0].py);
+        for (let k = 1; k < pts.length; k++) {
+          ctx.lineTo(pts[k].px, pts[k].py);
+        }
+        ctx.stroke();
+
+        const midIdx = Math.floor(pts.length * 0.45);
+        if (midIdx > 0 && midIdx < pts.length) {
+          const pPrev = pts[midIdx - 1];
+          const pCurr = pts[midIdx];
+          const ang = Math.atan2(pCurr.py - pPrev.py, pCurr.px - pPrev.px);
+          const head = 4.2;
+          ctx.beginPath();
+          ctx.moveTo(pCurr.px, pCurr.py);
+          ctx.lineTo(pCurr.px - head * Math.cos(ang - 0.55), pCurr.py - head * Math.sin(ang - 0.55));
+          ctx.moveTo(pCurr.px, pCurr.py);
+          ctx.lineTo(pCurr.px - head * Math.cos(ang + 0.55), pCurr.py - head * Math.sin(ang + 0.55));
+          ctx.stroke();
+        }
+      }
+
+      const eye = toScreen(xv, yv, w, h);
+      if (sampleField(xv, yv).cell !== 0) {
+        ctx.beginPath();
+        ctx.arc(eye.px, eye.py, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
   function drawVectors(w, h) {
     if (!showVectors || !simData?.grid || !simData?.summary) return;
     const { xs, ys, nx, ny, u, v, v_mag, cell_type } = simData.grid;
@@ -728,8 +958,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     const g = simData.geometry;
     const vMax = Math.max(1.0, simData.summary.vena_contracta_velocity_m_s);
     const domainSpan = Math.max(10.0, g.x_outlet_mm - g.x_inlet_mm);
-    const speedScale = (domainSpan / vMax) * 0.45;
-    const maxStep = domainSpan * 0.04;
+    const maxStep = domainSpan * 0.025;
     const animate = !isPaused && !prefersReducedMotion;
     const buckets = {
       cav: [],
@@ -745,33 +974,25 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       p.prevY = p.y;
 
       const f = sampleField(p.x, p.y);
-      if (f.cell === 0) {
-        Object.assign(p, spawnParticle(g, 0.0));
-        continue;
-      }
+      const speedRatio = Math.min(1.0, f.vm / vMax);
 
       if (animate) {
-        let dx = f.u * dt * speedScale;
-        let dy = f.v * dt * speedScale;
-        const step = Math.hypot(dx, dy);
-        if (step > maxStep && step > 0) {
-          const factor = maxStep / step;
-          dx *= factor;
-          dy *= factor;
-        }
-        p.x += dx;
-        p.y += dy;
-        p.life += 1;
+        const visSpeed = 0.22 + 0.78 * Math.pow(speedRatio, 0.55);
+        const stepDist = Math.min(maxStep, domainSpan * 0.42 * visSpeed * dt);
+        const next = advanceAlongFlow(p.x, p.y, stepDist, p.wakeTicks || 0);
+        p.x = next.x;
+        p.y = next.y;
+        p.age = (p.age || 0) + 1;
+        p.wakeTicks = next.wake ? (p.wakeTicks || 0) + 1 : Math.max(0, (p.wakeTicks || 0) - 2);
 
-        if (p.x > g.x_outlet_mm || p.life > p.maxLife) {
-          Object.assign(p, spawnParticle(g, 0.0));
+        if (p.x >= g.x_outlet_mm || p.age > (p.maxAge || 3600)) {
+          Object.assign(p, spawnParticle(g, 0.0, Boolean(p.shearSeeded)));
           continue;
         }
         p.trail.push({ x: p.x, y: p.y });
-        if (p.trail.length > 5) p.trail.shift();
+        if (p.trail.length > 6) p.trail.shift();
       }
 
-      const speedRatio = Math.min(1.0, f.vm / vMax);
       const pts = p.trail.length >= 2 ? p.trail : [{ x: p.prevX, y: p.prevY }, { x: p.x, y: p.y }];
       const screenPts = pts.map((pt) => toScreen(pt.x, pt.y, w, h));
       if (f.cell === 3) {
@@ -1036,6 +1257,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       );
       ctx.restore();
       drawStreamlines(w, h);
+      drawVortices(w, h);
       drawGeometry(w, h);
       drawVectors(w, h);
       drawParticles(w, h, dt);

@@ -2388,8 +2388,8 @@ async function updateFlow2D(data) {
       fluid_type: data.service || state.service || "liquid",
       viscosity_pa_s: Number(data.viscosity_pa_s ?? data.fluid?.viscosity_pa_s ?? (data.viscosity_cp != null ? Number(data.viscosity_cp) / 1000 : null)) || 0.001,
       sonic_velocity_m_s: Number(data.velocity?.speed_of_sound_m_s ?? data.fluid?.speed_of_sound) || (state.service === "liquid" ? 1480.0 : 340.0),
-      nx: 140,
-      ny: 50,
+      nx: 180,
+      ny: 64,
       valve_type: state.flow2dType || $("flow2d-type")?.value || "globe",
     };
     const simResult = await postJson("/api/flow-simulation-2d", payload, signal);

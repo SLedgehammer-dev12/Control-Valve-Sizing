@@ -1,4 +1,4 @@
-const CACHE_NAME = "cvs-static-v9";
+const CACHE_NAME = "cvs-static-v12";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

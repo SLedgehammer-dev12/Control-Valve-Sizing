@@ -10,7 +10,7 @@ with fully dynamic geometric scaling from 1/2" (DN15) up to 40" (DN1000).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,7 @@ class Flow2DGeometry:
     valve_type: str = "globe"
     x_flange_in_mm: float = 0.0
     x_flange_out_mm: float = 0.0
+    vortex_cores: list[list[float]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -216,15 +217,17 @@ def simulate_flow_2d(
 
     re_inlet = (rho * v1 * (d1 / 1000.0)) / mu
 
+    vortex_cores = _compute_vortex_cores(vtype, dn, r_seat, r2, op, x_vc, x_flange_out, x_exp_end)
+
     geom = _build_geometry(
         x_in, x_red_start, x_flange_in, x_seat, x_vc, x_flange_out, x_exp_end, x_out,
-        r1, r2, r_dn, r_seat, dn, op, vtype
+        r1, r2, r_dn, r_seat, dn, op, vtype, vortex_cores,
     )
 
     grid = _compute_grid(
         nx, ny, x_in, x_red_start, x_flange_in, x_vc, x_flange_out, x_exp_end, x_out,
         r1, r2, r_dn, r_seat, dn, op,
-        v1, v_vc, v2, p1, p2, p_vc, pv, rho, c_sound, is_cav, vtype,
+        v1, v_vc, p1, p2, p_vc, pv, c_sound, is_cav, is_compressible, vtype, vortex_cores,
     )
 
     max_m = 0.0
@@ -270,6 +273,60 @@ def simulate_flow_2d(
     )
 
 
+def _compute_vortex_cores(
+    vtype: str,
+    dn: float,
+    r_seat: float,
+    r2: float,
+    op: float,
+    x_vc: float,
+    x_flange_out: float,
+    x_exp_end: float,
+) -> list[list[float]]:
+    """Compute physical Lamb-Oseen recirculation vortex cores for valve wake and diffuser."""
+    op_frac = max(0.05, min(1.0, op / 100.0))
+    cores: list[list[float]] = []
+
+    if vtype == "butterfly":
+        yv = 0.28 * r_seat
+        xv = x_vc + 0.48 * dn
+        ax = 0.54 * dn
+        ay = 0.24 * r_seat
+        strength = max(0.20, min(0.92, 1.00 - 0.68 * op_frac))
+        cores.append([round(xv, 2), round(yv, 2), round(ax, 2), round(ay, 2), -1.0, round(strength, 3)])
+        cores.append([round(xv, 2), round(-yv, 2), round(ax, 2), round(ay, 2), 1.0, round(strength, 3)])
+    elif vtype == "ball":
+        y_notch = -r_seat * 0.85 + (1.70 * r_seat) * op_frac
+        yv = min(0.66 * r_seat, max(0.36 * r_seat, 0.5 * (y_notch + r_seat)))
+        xv = x_vc + 0.56 * dn
+        ax = 0.62 * dn
+        ay = 0.30 * r_seat
+        strength = max(0.25, min(0.95, 1.05 - 0.60 * op_frac))
+        cores.append([round(xv, 2), round(yv, 2), round(ax, 2), round(ay, 2), 1.0, round(strength, 3)])
+    elif vtype != "angle_cage":
+        plug_tip_y = -r_seat * 0.80 + (1.75 * r_seat) * op_frac
+        yv = min(0.66 * r_seat, max(0.38 * r_seat, 0.5 * (plug_tip_y + r_seat)))
+        xv = x_vc + 0.52 * dn
+        ax = 0.58 * dn
+        ay = 0.30 * r_seat
+        strength = max(0.22, min(0.95, 1.02 - 0.62 * op_frac))
+        cores.append([round(xv, 2), round(yv, 2), round(ax, 2), round(ay, 2), 1.0, round(strength, 3)])
+
+    r_dn = dn / 2.0
+    if r2 > r_dn * 1.22:
+        exp_span = max(0.5 * dn, x_exp_end - x_flange_out)
+        xd = x_flange_out + 0.52 * exp_span
+        yd = 0.62 * r2
+        ax_d = 0.45 * max(dn, exp_span)
+        ay_d = 0.22 * r2
+        st_d = min(0.65, 0.35 + 0.40 * (r2 / max(1.0, r_dn) - 1.22))
+        cores.append([round(xd, 2), round(-yd, 2), round(ax_d, 2), round(ay_d, 2), -1.0, round(st_d, 3)])
+        if vtype in ("butterfly", "angle_cage"):
+            cores.append([round(xd, 2), round(yd, 2), round(ax_d, 2), round(ay_d, 2), 1.0, round(st_d, 3)])
+
+    return cores
+
+
 def _build_geometry(
     x_in: float,
     x_red_start: float,
@@ -286,6 +343,7 @@ def _build_geometry(
     dn: float,
     op: float,
     vtype: str = "globe",
+    vortex_cores: list[list[float]] | None = None,
 ) -> Flow2DGeometry:
     """Build upper/lower pipe walls, seat ring, and specific valve trim polygon coordinates."""
     # Build smoothly curved wall coordinates using _pipe_radius
@@ -399,6 +457,7 @@ def _build_geometry(
         valve_type=vtype,
         x_flange_in_mm=round(x_flange_in, 1),
         x_flange_out_mm=round(x_flange_out, 1),
+        vortex_cores=list(vortex_cores or []),
     )
 
 
@@ -420,15 +479,15 @@ def _compute_grid(
     op: float,
     v1: float,
     v_vc: float,
-    v2: float,
     p1: float,
     p2: float,
     p_vc: float,
     pv: float,
-    rho: float,
     c_sound: float,
     is_cav: bool,
+    is_compressible: bool = False,
     vtype: str = "globe",
+    vortex_cores: list[list[float]] | None = None,
 ) -> Flow2DGrid:
     """Generate velocity vectors, pressure, and cell classifications on Cartesian grid."""
     xs = [x_in + (x_out - x_in) * i / max(1, nx - 1) for i in range(nx)]
@@ -463,8 +522,7 @@ def _compute_grid(
         c_row: list[int] = []
 
         for _i, x in enumerate(xs):
-            # 1. Determine local wall radius R(x)
-            r_pipe = _pipe_radius(x, x_red_start, x_flange_in, x_flange_out, x_exp_end, r1, r2, r_dn, r_seat)
+            r_pipe, dr_dx = _pipe_radius_and_slope(x, x_red_start, x_flange_in, x_flange_out, x_exp_end, r1, r2, r_dn, r_seat)
 
             # Check solid walls
             if abs(y) >= r_pipe:
@@ -515,10 +573,9 @@ def _compute_grid(
                 c_row.append(0)
                 continue
 
-            # Compute flow aerodynamics/hydrodynamics at this point
             u_pt, v_pt, vm_pt, p_pt, c_pt = _point_physics(
-                x, y, r_pipe, x_red_start, x_flange_in, x_vc, x_flange_out, x_exp_end,
-                r1, r2, r_dn, r_seat, dn, v1, v_vc, v2, p1, p2, p_vc, pv, rho, is_cav, vtype,
+                x, y, r_pipe, dr_dx, x_flange_in, x_vc, x_flange_out, x_exp_end,
+                r1, r2, r_seat, dn, op, v1, v_vc, p1, p2, p_vc, pv, is_cav, is_compressible, vtype, vortex_cores,
             )
 
             mach = vm_pt / c_sound
@@ -550,6 +607,47 @@ def _compute_grid(
     )
 
 
+def _pipe_radius_and_slope(
+    x: float,
+    x_red_start: float,
+    x_flange_in: float,
+    x_flange_out: float,
+    x_exp_end: float,
+    r1: float,
+    r2: float,
+    r_dn: float,
+    r_seat: float,
+) -> tuple[float, float]:
+    """Compute local pipe radius and analytical axial slope dr/dx along the duct."""
+    if x <= x_red_start:
+        return r1, 0.0
+    if x < x_flange_in:
+        span = max(0.1, x_flange_in - x_red_start)
+        t = (x - x_red_start) / span
+        s = 0.5 * (1.0 - math.cos(math.pi * t))
+        ds = 0.5 * (math.pi / span) * math.sin(math.pi * t)
+        return r1 * (1.0 - s) + r_dn * s, (r_dn - r1) * ds
+    if x < 0.0:
+        span = max(0.1, -x_flange_in)
+        t = (x - x_flange_in) / span
+        s = 0.5 * (1.0 - math.cos(math.pi * t))
+        ds = 0.5 * (math.pi / span) * math.sin(math.pi * t)
+        return r_dn * (1.0 - s) + r_seat * s, (r_seat - r_dn) * ds
+    if x <= x_flange_out:
+        span = max(0.1, x_flange_out)
+        t = x / span
+        s = 0.5 * (1.0 - math.cos(math.pi * t))
+        ds = 0.5 * (math.pi / span) * math.sin(math.pi * t)
+        return r_seat * (1.0 - s) + r_dn * s, (r_dn - r_seat) * ds
+    if x < x_exp_end:
+        span = max(0.1, x_exp_end - x_flange_out)
+        t = (x - x_flange_out) / span
+        s = 0.5 * (1.0 - math.cos(math.pi * t))
+        ds = 0.5 * (math.pi / span) * math.sin(math.pi * t)
+        return r_dn * (1.0 - s) + r2 * s, (r2 - r_dn) * ds
+    return r2, 0.0
+
+
 def _pipe_radius(
     x: float,
     x_red_start: float,
@@ -562,192 +660,128 @@ def _pipe_radius(
     r_seat: float,
 ) -> float:
     """Compute local pipe radius smoothly transitioning between inlet, reducer, throat, expander, and outlet."""
-    if x <= x_red_start:
-        return r1
-    if x < x_flange_in:
-        t = (x - x_red_start) / max(0.1, x_flange_in - x_red_start)
-        s = 0.5 * (1.0 - math.cos(math.pi * t))
-        return r1 * (1.0 - s) + r_dn * s
-    if x < 0.0:
-        t = (x - x_flange_in) / max(0.1, -x_flange_in)
-        s = 0.5 * (1.0 - math.cos(math.pi * t))
-        return r_dn * (1.0 - s) + r_seat * s
-    if x <= x_flange_out:
-        t = x / max(0.1, x_flange_out)
-        s = 0.5 * (1.0 - math.cos(math.pi * t))
-        return r_seat * (1.0 - s) + r_dn * s
-    if x < x_exp_end:
-        t = (x - x_flange_out) / max(0.1, x_exp_end - x_flange_out)
-        s = 0.5 * (1.0 - math.cos(math.pi * t))
-        return r_dn * (1.0 - s) + r2 * s
-    return r2
+    return _pipe_radius_and_slope(x, x_red_start, x_flange_in, x_flange_out, x_exp_end, r1, r2, r_dn, r_seat)[0]
 
 
 def _point_physics(
     x: float,
     y: float,
     r_pipe: float,
-    x_red_start: float,
+    dr_dx: float,
     x_flange_in: float,
     x_vc: float,
     x_flange_out: float,
     x_exp_end: float,
     r1: float,
     r2: float,
-    r_dn: float,
     r_seat: float,
     dn: float,
+    op: float,
     v1: float,
     v_vc: float,
-    v2: float,
     p1: float,
     p2: float,
     p_vc: float,
     pv: float,
-    rho: float,
     is_cav: bool,
+    is_compressible: bool = False,
     vtype: str = "globe",
+    vortex_cores: list[list[float]] | None = None,
 ) -> tuple[float, float, float, float, int]:
-    """Calculate local (u, v, |V|, P, cell_type) with smooth gradient transitions between pipe and valve."""
-    r_rel = abs(y) / max(0.1, r_pipe)
+    """Calculate C1-continuous local (u, v, |V|, P, cell_type) across inlet, valve body, and outlet."""
+    r_rel = min(1.0, abs(y) / max(0.1, r_pipe))
+    op_frac = max(0.05, min(1.0, op / 100.0))
 
-    # Local bulk continuity velocity across variable-diameter duct
-    v_bulk = v1 * ((r1 / max(0.1, r_pipe)) ** 2)
-    v_body = v1 * ((r1 / max(0.1, r_dn)) ** 2)
+    if x <= x_vc:
+        x_drop_start = x_flange_in - 0.55 * dn
+        xi_d = min(1.0, max(0.0, (x - x_drop_start) / max(1.0, x_vc - x_drop_start)))
+        s_drop = (xi_d * xi_d * (3.0 - 2.0 * xi_d)) ** 2
+        p_axis = p1 - (p1 - p_vc) * s_drop
+    else:
+        l_recov = max(2.2 * dn, (x_exp_end - x_vc) + 1.1 * r2)
+        xi_r = min(1.0, max(0.0, (x - x_vc) / l_recov))
+        s_rec = 0.5 * (1.0 - math.cos(math.pi * xi_r))
+        p_axis = p_vc + (p2 - p_vc) * s_rec
 
-    sigma_vc = max(1.0, 0.28 * dn)
-    t_flange_out = math.exp(-((x_flange_out - x_vc) ** 2) / (2.0 * sigma_vc * sigma_vc))
+    p_comp_scale = (p1 / max(0.05 * p1, p_axis)) if is_compressible else 1.0
+    v_bulk = v1 * ((r1 / max(0.1, r_pipe)) ** 2) * p_comp_scale
 
-    if x < x_flange_in:
-        prof = max(0.0, 1.0 - (r_rel ** 4))
-        u_axial = v_bulk * 1.25 * prof
+    sigma_up = max(1.0, 0.38 * dn)
+    sigma_dn = max(1.0, 0.65 * dn + 0.30 * max(0.0, x_exp_end - x_flange_out))
+    sigma_x = sigma_up if x <= x_vc else sigma_dn
+    e_vc = math.exp(-((x - x_vc) ** 2) / (2.0 * sigma_x * sigma_x))
+    v_env = (v_bulk * 1.15) * (1.0 - e_vc) + max(v_vc, v_bulk * 1.15) * e_vc
 
-        # Inward contraction streamline slope during reducer
-        if x > x_red_start and abs(r1 - r_dn) > 0.5:
-            xi_red = (x - x_red_start) / max(0.1, x_flange_in - x_red_start)
-            slope = (r_dn - r1) / max(0.1, x_flange_in - x_red_start)
-            v_rad = u_axial * (y / max(0.1, r_pipe)) * slope * math.sin(math.pi * xi_red)
-        else:
-            v_rad = -0.04 * v_bulk * (y / max(0.1, r_pipe))
+    if x < 0.0:
+        sig_w_up = max(1.0, 0.45 * dn)
+        w_trim = math.exp(-(x * x) / (2.0 * sig_w_up * sig_w_up))
+    elif x <= x_vc:
+        w_trim = 1.0
+    else:
+        sig_w_dn = max(1.0, 0.80 * dn + 0.35 * max(0.0, x_exp_end - x_flange_out))
+        w_trim = math.exp(-((x - x_vc) ** 2) / (2.0 * sig_w_dn * sig_w_dn))
 
-        p_local = p1 - 0.5 * rho * max(0.0, u_axial * u_axial - v1 * v1) * 1e-5
+    f_pipe = max(0.0, 1.0 - (r_rel ** 4))
+    wall_fade = max(0.0, 1.0 - (r_rel ** 6))
+
+    if vtype == "butterfly":
+        twin = math.exp(-0.5 * ((abs(y) - 0.56 * r_seat) / max(0.1, 0.27 * r_seat)) ** 2)
+        f_trim = (0.28 * op_frac * f_pipe + (1.0 - 0.28 * op_frac) * twin) * wall_fade
+        steer_y = (1.0 if y >= 0.0 else -1.0) * math.exp(-((y / max(0.1, r_seat)) ** 2))
+    elif vtype == "ball":
+        y_notch = -r_seat * 0.85 + (1.7 * r_seat) * op_frac
+        y_c = 0.5 * (-r_seat + min(r_seat, y_notch))
+        h_w = max(0.25 * r_seat, 0.52 * (min(r_seat, y_notch) + r_seat))
+        f_trim = math.exp(-0.5 * ((y - y_c) / max(0.1, h_w)) ** 2) * wall_fade
+        steer_y = -0.75 * math.exp(-0.5 * (((y - y_c) / max(0.1, r_seat)) ** 2))
+    elif vtype == "angle_cage":
+        f_trim = (0.92 - 0.14 * math.cos(6.0 * math.pi * y / max(0.1, r_seat))) * f_pipe
+        steer_y = 0.25 * (y / max(0.1, r_seat))
+    else:
+        plug_tip_y = -r_seat * 0.80 + (1.75 * r_seat) * op_frac
+        y_c = 0.5 * (-r_seat + min(r_seat, plug_tip_y))
+        h_w = max(0.28 * r_seat, 0.55 * (min(r_seat, plug_tip_y) + r_seat))
+        f_trim = math.exp(-0.5 * ((y - y_c) / max(0.1, h_w)) ** 2) * wall_fade
+        steer_y = -0.70 * math.exp(-0.5 * (((y - y_c) / max(0.1, r_seat)) ** 2))
+
+    f_rad = (1.0 - w_trim) * f_pipe + w_trim * f_trim
+    u_fwd = v_env * f_rad
+
+    v_wall = u_fwd * (y / max(0.1, r_pipe)) * dr_dx
+    steer_len = max(1.0, 0.45 * dn)
+    steer_ax = (x / steer_len) * math.exp(-((x / steer_len) ** 2))
+    v_fwd = v_wall - 0.26 * v_env * steer_ax * steer_y
+
+    p_fwd = p_axis + 0.10 * max(0.0, p1 - p_axis) * w_trim * (1.0 - f_rad)
+
+    cores = vortex_cores if vortex_cores is not None else ()
+    if x > 0.02 * dn and cores:
+        g_t = min(1.0, max(0.0, (x - 0.02 * dn) / max(1.0, 0.25 * dn)))
+        gate_x = g_t * g_t * (3.0 - 2.0 * g_t)
+        u_rot_sum = 0.0
+        v_rot_sum = 0.0
+        core_w = 0.0
+        for xv, yv, ax, ay, gamma, strength in cores:
+            dx_v = (x - xv) / max(1.0, ax)
+            dy_v = (y - yv) / max(1.0, ay)
+            g_v = math.exp(-0.5 * (dx_v * dx_v + dy_v * dy_v))
+            u_rot_sum += strength * (-gamma * dy_v * g_v)
+            v_rot_sum += strength * (gamma * dx_v * (ay / max(1.0, ax)) * g_v)
+            core_w = max(core_w, strength * gate_x * g_v * wall_fade)
+        rot_scale = 0.92 * v_env * gate_x * wall_fade
+        u_axial = (1.0 - 0.95 * core_w) * u_fwd + rot_scale * u_rot_sum
+        v_rad = (1.0 - 0.75 * core_w) * v_fwd + rot_scale * v_rot_sum
+        p_local = p_fwd * (1.0 - 0.06 * core_w)
+        c_type = 2 if core_w > 0.24 else 1
+    else:
+        u_axial = u_fwd
+        v_rad = v_fwd
+        p_local = p_fwd
         c_type = 1
 
-    elif x_flange_in <= x <= x_flange_out:
-        # Valve body, seat & Vena Contracta throttling zone
-        t_vc = math.exp(-((x - x_vc) ** 2) / (2.0 * sigma_vc * sigma_vc))
-        u_peak = v_body + (v_vc - v_body) * t_vc
-
-        if vtype == "butterfly":
-            jet_prof = max(0.0, 1.0 - ((abs(y) - 0.55 * r_seat) / (0.45 * r_seat)) ** 2)
-            u_axial = u_peak * jet_prof
-            v_rad = 0.16 * u_peak * math.sin((x / max(1.0, x_flange_out)) * math.pi) * (1.0 if y >= 0 else -1.0)
-        elif vtype == "ball":
-            jet_prof = max(0.0, 1.0 - ((y + 0.40 * r_seat) / (0.58 * r_seat)) ** 2)
-            u_axial = u_peak * jet_prof
-            v_rad = -0.18 * u_peak * math.sin((x / max(1.0, x_flange_out)) * math.pi)
-        elif vtype == "angle_cage":
-            jet_prof = 0.88 * (1.0 - 0.18 * math.cos(6.0 * math.pi * y / max(0.1, r_seat))) * max(0.0, 1.0 - r_rel ** 2)
-            u_axial = u_peak * jet_prof
-            v_rad = 0.06 * u_peak * math.sin((x / max(1.0, x_flange_out)) * math.pi) * (y / max(0.1, r_seat))
-        else:
-            # Globe
-            u_axial = u_peak * max(0.0, 1.0 - ((y + 0.30 * r_seat) / (r_seat * 0.90)) ** 2)
-            v_rad = -0.20 * u_peak * math.sin((x / max(1.0, x_flange_out)) * math.pi) * (y / max(0.1, r_seat))
-
-        p_drop = (p1 - p_vc) * t_vc
-        p_local = p1 - p_drop
-
-        if is_cav and (p_local <= pv or t_vc > 0.85):
-            c_type = 3  # Cavitation / Vapor Core
-            p_local = pv
-        else:
-            c_type = 1
-
-    else:
-        # Downstream expansion: smooth gradient transition from valve exit into pipe
-        l_recov = max(1.6 * dn, (x_exp_end - x_flange_out) + 1.2 * r2)
-        x_norm = min(1.0, max(0.0, (x - x_flange_out) / l_recov))
-        s_recov = 0.5 * (1.0 - math.cos(math.pi * x_norm))
-
-        # Valve exit velocity and pressure perfectly match the flange boundary
-        u_exit = v_body + (v_vc - v_body) * t_flange_out
-        p_exit = p1 - (p1 - p_vc) * t_flange_out
-
-        # Jet centerline velocity and forward pressure smoothly recover to outlet pipe values
-        v_target = (1.0 - s_recov) * v_bulk + s_recov * v2
-        u_jet = u_exit * (1.0 - s_recov) + v_target * s_recov
-        p_fwd = p_exit + (p2 - p_exit) * s_recov
-
-        # Outward expansion streamline velocity in expanding pipe
-        if x <= x_exp_end and abs(r2 - r_dn) > 0.5:
-            xi_exp = (x - x_flange_out) / max(0.1, x_exp_end - x_flange_out)
-            slope = (r2 - r_dn) / max(0.1, x_exp_end - x_flange_out)
-            v_exp = u_jet * (y / max(0.1, r_pipe)) * slope * math.sin(math.pi * xi_exp)
-        else:
-            v_exp = 0.05 * u_jet * (1.0 - x_norm) * (y / max(0.1, r_pipe))
-
-        if vtype == "butterfly":
-            # Twin wake recirculation vortices behind disk decaying into pipe
-            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
-            v_fwd = v_exp
-
-            w_x = math.sin(math.pi * min(1.0, x_norm / 0.70)) if x_norm < 0.70 else 0.0
-            w_y = math.exp(-0.5 * ((y / max(0.1, 0.22 * r_seat)) ** 2))
-            w_e = w_x * w_y
-
-            u_vort = -0.28 * u_jet * math.sin(x_norm * math.pi)
-            v_vort = 0.22 * u_jet * math.cos(x_norm * math.pi) * (1.0 if y >= 0 else -1.0)
-            p_vort = p_fwd * 0.95
-
-            u_axial = (1.0 - w_e) * u_fwd + w_e * u_vort
-            v_rad = (1.0 - w_e) * v_fwd + w_e * v_vort
-            p_local = (1.0 - w_e) * p_fwd + w_e * p_vort
-            c_type = 2 if w_e > 0.30 else 1
-
-        elif vtype == "ball":
-            y_shift = 0.35 * r_seat * (1.0 - s_recov)
-            half_w = 0.65 * r_seat * (1.0 - s_recov) + max(0.1, r_pipe) * s_recov
-            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - ((y + y_shift) / max(0.1, half_w)) ** 2)
-            v_fwd = v_exp
-
-            w_x = math.sin(math.pi * min(1.0, x_norm / 0.75)) if x_norm < 0.75 else 0.0
-            w_y = math.exp(-0.5 * (((y - 0.45 * r_seat) / max(0.1, 0.28 * r_seat)) ** 2)) if y > 0.0 else 0.0
-            w_e = w_x * w_y
-
-            u_vort = -0.38 * u_jet * math.sin(x_norm * math.pi)
-            v_vort = 0.24 * u_jet * math.cos(x_norm * math.pi)
-            p_vort = p_fwd * 0.95
-
-            u_axial = (1.0 - w_e) * u_fwd + w_e * u_vort
-            v_rad = (1.0 - w_e) * v_fwd + w_e * v_vort
-            p_local = (1.0 - w_e) * p_fwd + w_e * p_vort
-            c_type = 2 if w_e > 0.30 else 1
-
-        elif vtype == "angle_cage":
-            # Distributed micro-jet mixing
-            u_axial = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
-            v_rad = v_exp
-            p_local = p_fwd
-            c_type = 1
-
-        else:
-            # Globe valve: eddy behind the plug
-            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
-            v_fwd = v_exp
-
-            w_x = math.sin(math.pi * min(1.0, x_norm / 0.70)) if x_norm < 0.70 else 0.0
-            w_y = math.exp(-0.5 * (((y - 0.55 * r_seat) / max(0.1, 0.26 * r_seat)) ** 2)) if y > 0.0 else 0.0
-            w_e = w_x * w_y
-
-            u_vort = -0.35 * u_jet * math.sin(x_norm * math.pi)
-            v_vort = 0.25 * u_jet * math.cos(x_norm * math.pi)
-            p_vort = p_fwd * 0.95
-
-            u_axial = (1.0 - w_e) * u_fwd + w_e * u_vort
-            v_rad = (1.0 - w_e) * v_fwd + w_e * v_vort
-            p_local = (1.0 - w_e) * p_fwd + w_e * p_vort
-            c_type = 2 if w_e > 0.30 else 1
+    if is_cav and p_local <= pv:
+        c_type = 3
+        p_local = min(p_local, pv)
 
     vm = math.sqrt(u_axial * u_axial + v_rad * v_rad)
     p_local = max(0.005, min(p1, p_local))
