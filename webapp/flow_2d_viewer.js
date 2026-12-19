@@ -1,7 +1,7 @@
 /**
  * High-Resolution 2D Axial Flow Simulation Viewer for Control Valves & Piping.
- * Renders high-fidelity cross-sectional velocity/pressure heatmaps with offscreen caching
- * and 60 FPS multi-streamline particle advection.
+ * Renders CAD cutaway geometry, calibrated heatmaps, RK2 streamlines,
+ * velocity vectors, tapered particle trails, and a synchronized axial P(x)/|V|(x) profile.
  */
 
 export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-hud") {
@@ -13,14 +13,37 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   const offscreenCanvas = document.createElement("canvas");
   const offscreenCtx = offscreenCanvas.getContext("2d");
 
+  const profileCanvas = document.getElementById("flow2d-profile");
+  const profileCtx = profileCanvas ? profileCanvas.getContext("2d") : null;
+
   const layerSel = document.getElementById("flow2d-layer");
   const partCheck = document.getElementById("flow2d-particles");
+  const streamCheck = document.getElementById("flow2d-streamlines");
+  const vecCheck = document.getElementById("flow2d-vectors");
+  const playBtn = document.getElementById("flow2d-play");
+  const pngBtn = document.getElementById("flow2d-export-png");
+
+  const cbTitle = document.getElementById("flow2d-cb-title");
+  const cbMin = document.getElementById("flow2d-cb-min");
+  const cbMid = document.getElementById("flow2d-cb-mid");
+  const cbMax = document.getElementById("flow2d-cb-max");
+  const cbBar = document.getElementById("flow2d-cb-bar");
+  const cbPvMark = document.getElementById("flow2d-cb-pv-mark");
+  const profPvLeg = document.getElementById("flow2d-prof-pv-leg");
+
   const prefersReducedMotion = typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 
   let simData = null;
   let activeLayer = layerSel?.value || "velocity";
   let showParticles = partCheck ? Boolean(partCheck.checked) : true;
+  let showStreamlines = streamCheck ? Boolean(streamCheck.checked) : true;
+  let showVectors = vecCheck ? Boolean(vecCheck.checked) : false;
+  let isPaused = false;
+  let hoverWorldX = null;
+
   let particles = [];
+  let streamlines = [];
+  let axialProfile = null;
   let animId = null;
   let lastFrameTs = 0;
   let heatmapDirty = true;
@@ -30,10 +53,12 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   let cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
   let cachedW = 850;
   let cachedH = 340;
+  let profW = 850;
+  let profH = 126;
 
   function syncCanvasSize() {
-    const rect = canvas.getBoundingClientRect();
     cachedDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
     cachedW = Math.max(1, Math.round(rect.width || 850));
     cachedH = Math.max(1, Math.round(rect.height || 340));
     const bw = Math.max(1, Math.round(cachedW * cachedDpr));
@@ -44,6 +69,19 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.setTransform(bw / cachedW, 0, 0, bh / cachedH, 0, 0);
       heatmapDirty = true;
     }
+
+    if (profileCanvas && profileCtx) {
+      const pRect = profileCanvas.getBoundingClientRect();
+      profW = Math.max(1, Math.round(pRect.width || cachedW));
+      profH = Math.max(1, Math.round(pRect.height || 126));
+      const pbw = Math.max(1, Math.round(profW * cachedDpr));
+      const pbh = Math.max(1, Math.round(profH * cachedDpr));
+      if (profileCanvas.width !== pbw || profileCanvas.height !== pbh) {
+        profileCanvas.width = pbw;
+        profileCanvas.height = pbh;
+        profileCtx.setTransform(pbw / profW, 0, 0, pbh / profH, 0, 0);
+      }
+    }
     return { w: cachedW, h: cachedH, dpr: cachedDpr };
   }
 
@@ -51,19 +89,49 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(() => {
       syncCanvasSize();
+      renderProfile();
       scheduleFrame();
     });
     ro.observe(canvas);
+    if (profileCanvas) ro.observe(profileCanvas);
   }
   syncCanvasSize();
 
-  function initParticles(count = 280) {
-    particles = [];
-    if (!simData?.geometry) return;
-    const g = simData.geometry;
-    for (let k = 0; k < count; k++) {
-      particles.push(spawnParticle(g, Math.random()));
+  function sampleField(x, y) {
+    if (!simData?.grid) return { u: 0, v: 0, vm: 0, p: 0, m: 0, cell: 0 };
+    const grid = simData.grid;
+    const xs = grid.xs;
+    const ys = grid.ys;
+    const nx = grid.nx;
+    const ny = grid.ny;
+
+    if (x < xs[0] || x > xs[nx - 1] || y < ys[0] || y > ys[ny - 1]) {
+      return { u: 0, v: 0, vm: 0, p: 0, m: 0, cell: 0 };
     }
+
+    const fx = ((x - xs[0]) / Math.max(1e-6, xs[nx - 1] - xs[0])) * (nx - 1);
+    const fy = ((y - ys[0]) / Math.max(1e-6, ys[ny - 1] - ys[0])) * (ny - 1);
+    const i = Math.min(nx - 2, Math.max(0, Math.floor(fx)));
+    const j = Math.min(ny - 2, Math.max(0, Math.floor(fy)));
+    const tx = fx - i;
+    const ty = fy - j;
+
+    function bilerp(field) {
+      const v00 = field[j][i];
+      const v10 = field[j][i + 1];
+      const v01 = field[j + 1][i];
+      const v11 = field[j + 1][i + 1];
+      return (1 - tx) * (1 - ty) * v00 + tx * (1 - ty) * v10 + (1 - tx) * ty * v01 + tx * ty * v11;
+    }
+
+    return {
+      u: bilerp(grid.u),
+      v: bilerp(grid.v),
+      vm: bilerp(grid.v_mag),
+      p: bilerp(grid.p),
+      m: bilerp(grid.mach),
+      cell: grid.cell_type[j][i],
+    };
   }
 
   function spawnParticle(g, progress = 0.0) {
@@ -90,43 +158,100 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       maxLife: 90 + Math.random() * 110,
       prevX: x,
       prevY: y,
+      trail: [{ x, y }],
     };
   }
 
-  function sampleField(x, y) {
-    if (!simData?.grid) return { u: 0, v: 0, vm: 0, p: 0, m: 0, cell: 0 };
-    const grid = simData.grid;
-    const xs = grid.xs;
-    const ys = grid.ys;
-    const nx = grid.nx;
-    const ny = grid.ny;
+  function initParticles(count = 280) {
+    particles = [];
+    if (!simData?.geometry) return;
+    const g = simData.geometry;
+    for (let k = 0; k < count; k++) {
+      particles.push(spawnParticle(g, Math.random()));
+    }
+  }
 
-    if (x < xs[0] || x > xs[nx - 1] || y < ys[0] || y > ys[ny - 1]) {
-      return { u: 0, v: 0, vm: 0, p: 0, m: 0, cell: 0 };
+  function buildStreamlines() {
+    streamlines = [];
+    if (!simData?.geometry || !simData?.grid || !Array.isArray(simData.streamline_seeds)) return;
+    const g = simData.geometry;
+    const xIn = g.x_inlet_mm;
+    const xOut = g.x_outlet_mm;
+    const ds = Math.max(0.5, (xOut - xIn) / 160);
+
+    for (const seed of simData.streamline_seeds) {
+      let x = seed[0];
+      let y = seed[1];
+      const pts = [[x, y]];
+      for (let step = 0; step < 190; step++) {
+        const f1 = sampleField(x, y);
+        if (f1.cell === 0 || f1.vm < 1e-4) break;
+        const ux1 = f1.u / f1.vm;
+        const uy1 = f1.v / f1.vm;
+        const mx = x + ux1 * ds * 0.5;
+        const my = y + uy1 * ds * 0.5;
+        const f2 = sampleField(mx, my);
+        if (f2.cell === 0 || f2.vm < 1e-4) break;
+        x += (f2.u / f2.vm) * ds;
+        y += (f2.v / f2.vm) * ds;
+        if (x < xIn || x > xOut) break;
+        pts.push([x, y]);
+      }
+      if (pts.length >= 2) streamlines.push(pts);
+    }
+  }
+
+  function buildAxialProfile() {
+    if (!simData?.grid || !simData?.summary) {
+      axialProfile = null;
+      return;
+    }
+    const { xs, nx, ny, p, v_mag, cell_type } = simData.grid;
+    const pArr = new Array(nx);
+    const vArr = new Array(nx);
+    let pMin = Infinity;
+    let pMax = -Infinity;
+    let vMax = 0;
+
+    for (let i = 0; i < nx; i++) {
+      let colPMin = Infinity;
+      let colVMax = 0;
+      let hasFluid = false;
+      for (let j = 0; j < ny; j++) {
+        if (cell_type[j][i] !== 0) {
+          hasFluid = true;
+          if (p[j][i] < colPMin) colPMin = p[j][i];
+          if (v_mag[j][i] > colVMax) colVMax = v_mag[j][i];
+        }
+      }
+      const pVal = hasFluid ? colPMin : p[Math.floor(ny / 2)][i];
+      pArr[i] = pVal;
+      vArr[i] = colVMax;
+      if (pVal < pMin) pMin = pVal;
+      if (pVal > pMax) pMax = pVal;
+      if (colVMax > vMax) vMax = colVMax;
     }
 
-    const fx = ((x - xs[0]) / (xs[nx - 1] - xs[0])) * (nx - 1);
-    const fy = ((y - ys[0]) / (ys[ny - 1] - ys[0])) * (ny - 1);
-    const i = Math.min(nx - 2, Math.max(0, Math.floor(fx)));
-    const j = Math.min(ny - 2, Math.max(0, Math.floor(fy)));
-    const tx = fx - i;
-    const ty = fy - j;
-
-    function bilerp(field) {
-      const v00 = field[j][i];
-      const v10 = field[j][i + 1];
-      const v01 = field[j + 1][i];
-      const v11 = field[j + 1][i + 1];
-      return (1 - tx) * (1 - ty) * v00 + tx * (1 - ty) * v10 + (1 - tx) * ty * v01 + tx * ty * v11;
+    const s = simData.summary;
+    const pvVal = Number(s.pv_bar ?? 0);
+    if (s.fluid_type === "liquid" && pvVal > 0 && pvVal < pMin) {
+      pMin = Math.max(0, pvVal * 0.85);
     }
-
-    return {
-      u: bilerp(grid.u),
-      v: bilerp(grid.v),
-      vm: bilerp(grid.v_mag),
-      p: bilerp(grid.p),
-      m: bilerp(grid.mach),
-      cell: grid.cell_type[j][i],
+    pMin = Math.min(pMin, Number(s.min_pressure_bar ?? pMin));
+    pMax = Math.max(pMax, Number(s.p1_bar ?? pMax));
+    if (pMax - pMin < 0.05) {
+      pMin = Math.max(0, pMin - 0.1);
+      pMax = pMax + 0.1;
+    }
+    axialProfile = {
+      xs,
+      p: pArr,
+      v: vArr,
+      pMin,
+      pMax,
+      vMax: Math.max(1.0, vMax * 1.05),
+      pv: pvVal,
+      isLiquid: (s.fluid_type || "liquid") === "liquid",
     };
   }
 
@@ -158,6 +283,33 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     const x = g.x_inlet_mm + ((px - padX) / plotW) * spanX;
     const y = -((py - (padY + plotH / 2)) / (plotH / 2)) * maxR;
     return { x, y };
+  }
+
+  function getLayerRange() {
+    if (!simData?.summary) return { minVal: 0, maxVal: 1, title: "Hız Ölçeği (m/s)", unit: "m/s" };
+    const s = simData.summary;
+    if (activeLayer === "pressure") {
+      return {
+        minVal: Number(s.min_pressure_bar ?? 0),
+        maxVal: Math.max(Number(s.min_pressure_bar ?? 0) + 0.01, Number(s.p1_bar ?? 1)),
+        title: "Statik Basınç (bar(a))",
+        unit: "bar",
+      };
+    }
+    if (activeLayer === "mach") {
+      return {
+        minVal: 0,
+        maxVal: Math.max(1.0, Number(s.max_mach ?? 1.0)),
+        title: "Mach Sayısı (-)",
+        unit: "M",
+      };
+    }
+    return {
+      minVal: 0,
+      maxVal: Math.max(0.5, Number(s.vena_contracta_velocity_m_s ?? 1) * 1.05),
+      title: "Hız Büyüklüğü (m/s)",
+      unit: "m/s",
+    };
   }
 
   function getColormapRgba(val, minVal, maxVal, layer) {
@@ -192,6 +344,37 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     return [34, Math.round(130 + t * 125), 245, 255];
   }
 
+  function updateColorbar() {
+    if (!cbBar) return;
+    const { minVal, maxVal, title } = getLayerRange();
+    const midVal = (minVal + maxVal) * 0.5;
+    const decimals = activeLayer === "pressure" ? 2 : (activeLayer === "mach" ? 2 : 1);
+    if (cbTitle) cbTitle.textContent = title;
+    if (cbMin) cbMin.textContent = minVal.toFixed(decimals);
+    if (cbMid) cbMid.textContent = midVal.toFixed(decimals);
+    if (cbMax) cbMax.textContent = maxVal.toFixed(decimals);
+
+    if (activeLayer === "pressure") {
+      cbBar.style.background = "linear-gradient(90deg, rgb(30, 90, 230), rgb(200, 240, 200), rgb(255, 50, 30))";
+    } else if (activeLayer === "mach") {
+      cbBar.style.background = "linear-gradient(90deg, rgb(34, 130, 245) 0%, rgb(34, 240, 245) 49%, rgb(234, 179, 8) 50%, rgb(249, 115, 22) 75%, rgb(239, 68, 68) 92%)";
+    } else {
+      cbBar.style.background = "linear-gradient(90deg, rgb(15, 40, 160), rgb(30, 180, 235), rgb(60, 235, 100), rgb(245, 190, 20), rgb(255, 40, 10))";
+    }
+
+    if (cbPvMark && simData?.summary) {
+      const s = simData.summary;
+      const pv = Number(s.pv_bar ?? 0);
+      const showPv = activeLayer === "pressure" && (s.fluid_type || "liquid") === "liquid" && pv >= minVal && pv <= maxVal;
+      cbPvMark.hidden = !showPv;
+      if (showPv) {
+        const pct = ((pv - minVal) / Math.max(1e-5, maxVal - minVal)) * 100;
+        cbPvMark.style.left = `${Math.max(5, Math.min(95, pct))}%`;
+        cbPvMark.textContent = `Pv ${pv.toFixed(2)}`;
+      }
+    }
+  }
+
   function renderHeatmapOffscreen() {
     if (!simData?.grid) return;
     const grid = simData.grid;
@@ -204,19 +387,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       heatmapImgData = offscreenCtx.createImageData(nx, ny);
     }
 
-    let minVal = 0;
-    let maxVal = 1;
-    if (activeLayer === "velocity") {
-      minVal = 0;
-      maxVal = simData.summary.vena_contracta_velocity_m_s * 1.05;
-    } else if (activeLayer === "pressure") {
-      minVal = simData.summary.min_pressure_bar;
-      maxVal = simData.summary.p1_bar;
-    } else {
-      minVal = 0;
-      maxVal = Math.max(1.0, simData.summary.max_mach);
-    }
-
+    const { minVal, maxVal } = getLayerRange();
     const buf = heatmapImgData.data;
     for (let rowY = 0; rowY < ny; rowY++) {
       const j = ny - 1 - rowY;
@@ -248,13 +419,89 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     heatmapDirty = false;
   }
 
+  function drawPipeWallBand(pts, directionSign, w, h) {
+    if (!pts || pts.length < 2) return;
+    const thicknessPx = 9;
+    const innerPts = pts.map(([x, y]) => toScreen(x, y, w, h));
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(innerPts[0].px, innerPts[0].py);
+    for (let k = 1; k < innerPts.length; k++) {
+      ctx.lineTo(innerPts[k].px, innerPts[k].py);
+    }
+    for (let k = innerPts.length - 1; k >= 0; k--) {
+      ctx.lineTo(innerPts[k].px, innerPts[k].py + directionSign * thicknessPx);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(30, 41, 59, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(100, 116, 139, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.clip();
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const minPx = innerPts[0].px - 20;
+    const maxPx = innerPts[innerPts.length - 1].px + 20;
+    for (let sx = minPx; sx <= maxPx; sx += 9) {
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx + 24, h);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFlange(xMm, w, h) {
+    const g = simData.geometry;
+    const rOuter = Math.max(g.dn_mm, g.d1_mm, g.d2_mm) * 0.53;
+    const rInner = g.dn_mm * 0.5;
+    const halfW = 4;
+    const pTopOut = toScreen(xMm, rOuter, w, h);
+    const pTopIn = toScreen(xMm, rInner, w, h);
+    const pBotIn = toScreen(xMm, -rInner, w, h);
+    const pBotOut = toScreen(xMm, -rOuter, w, h);
+
+    ctx.save();
+    for (const [a, b] of [[pTopOut, pTopIn], [pBotIn, pBotOut]]) {
+      const topY = Math.min(a.py, b.py) - 4;
+      const boxH = Math.max(10, Math.abs(b.py - a.py) + 8);
+      ctx.fillStyle = "rgba(71, 85, 105, 0.92)";
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(a.px - halfW, topY, halfW * 2, boxH);
+      ctx.strokeRect(a.px - halfW, topY, halfW * 2, boxH);
+    }
+    ctx.restore();
+  }
+
+  function drawStem(g, w, h) {
+    if (!Array.isArray(g.plug) || g.plug.length === 0) return;
+    let topY = -Infinity;
+    for (const pt of g.plug) {
+      if (pt[1] > topY) {
+        topY = pt[1];
+      }
+    }
+    const p0 = toScreen(g.x_seat_mm, topY, w, h);
+    const p1 = toScreen(g.x_seat_mm, Math.max(g.d1_mm, g.dn_mm) * 0.62, w, h);
+    if (Math.abs(p0.py - p1.py) < 4) return;
+    ctx.save();
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillRect(p0.px - 3, p1.py, 6, Math.max(4, p0.py - p1.py));
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(p0.px - 3, p1.py, 6, Math.max(4, p0.py - p1.py));
+    ctx.restore();
+  }
+
   function drawGeometry(w, h) {
     const g = simData.geometry;
 
-    // Centerline
     ctx.beginPath();
     ctx.setLineDash([5, 5]);
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.40)";
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
     ctx.lineWidth = 1;
     const c0 = toScreen(g.x_inlet_mm, 0, w, h);
     const c1 = toScreen(g.x_outlet_mm, 0, w, h);
@@ -263,7 +510,9 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Solid Pipe Walls
+    drawPipeWallBand(g.top_wall, -1, w, h);
+    drawPipeWallBand(g.bottom_wall, 1, w, h);
+
     function strokePoly(pts, strokeColor, fillColor = null) {
       if (!pts || pts.length < 2) return;
       ctx.beginPath();
@@ -286,6 +535,24 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     strokePoly(g.top_wall, "#cbd5e1");
     strokePoly(g.bottom_wall, "#cbd5e1");
 
+    const xFlangeIn = g.x_flange_in_mm ?? (-0.45 * g.dn_mm);
+    const xFlangeOut = g.x_flange_out_mm ?? (0.55 * g.dn_mm);
+    drawFlange(xFlangeIn, w, h);
+    drawFlange(xFlangeOut, w, h);
+
+    const pChev = toScreen(g.x_inlet_mm + (xFlangeIn - g.x_inlet_mm) * 0.25, 0, w, h);
+    ctx.save();
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.45)";
+    ctx.lineWidth = 1.6;
+    for (const off of [-6, 2]) {
+      ctx.beginPath();
+      ctx.moveTo(pChev.px + off - 4, pChev.py - 5);
+      ctx.lineTo(pChev.px + off + 2, pChev.py);
+      ctx.lineTo(pChev.px + off - 4, pChev.py + 5);
+      ctx.stroke();
+    }
+    ctx.restore();
+
     const vType = g.valve_type || "globe";
     const rSeat = g.dn_mm * 0.425;
     const yLbl = -(rSeat * 1.15);
@@ -303,7 +570,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       bx = Math.max(4, Math.min(w - boxW - 4, bx));
       const baseY = Math.max(boxH, Math.min(h - 4, y));
       const by = baseY - boxH + 3;
-      ctx.fillStyle = "rgba(7, 17, 31, 0.80)";
+      ctx.fillStyle = "rgba(7, 17, 31, 0.84)";
       if (typeof ctx.roundRect === "function") {
         ctx.beginPath();
         ctx.roundRect(bx, by, boxW, boxH, 4);
@@ -340,52 +607,120 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.stroke();
 
       drawValvePairLabels("Döner Disk", "Üst & Alt Çift Jet", "#38bdf8");
-
     } else if (vType === "ball") {
       strokePoly(g.seat_top, "#94a3b8", "rgba(51, 65, 85, 0.96)");
       strokePoly(g.seat_bottom, "#94a3b8", "rgba(51, 65, 85, 0.96)");
+      drawStem(g, w, h);
       strokePoly(g.plug, "#fbbf24", "rgba(217, 119, 6, 0.92)");
 
       drawValvePairLabels("V-Port Segment", "Asimetrik Jet", "#fbbf24");
-
     } else if (vType === "angle_cage") {
       strokePoly(g.seat_top, "#a855f7", "rgba(88, 28, 135, 0.90)");
       strokePoly(g.seat_bottom, "#a855f7", "rgba(88, 28, 135, 0.90)");
+      ctx.save();
+      ctx.strokeStyle = "rgba(216, 180, 254, 0.72)";
+      ctx.lineWidth = 1.5;
+      for (const frac of [-0.65, -0.22, 0.22, 0.65]) {
+        const pxSlot = g.x_seat_mm + frac * g.dn_mm * 0.25;
+        for (const signY of [-1, 1]) {
+          const s0 = toScreen(pxSlot, signY * (rSeat + 1), w, h);
+          const s1 = toScreen(pxSlot, signY * (g.dn_mm * 0.49), w, h);
+          ctx.beginPath();
+          ctx.moveTo(s0.px, s0.py);
+          ctx.lineTo(s1.px, s1.py);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      drawStem(g, w, h);
       strokePoly(g.plug, "#f43f5e", "rgba(225, 29, 72, 0.92)");
 
       drawValvePairLabels("Kafes Trim", "Dağıtık Mikro-Jet", "#c084fc");
-
     } else {
-      // Globe
       strokePoly(g.seat_top, "#94a3b8", "rgba(51, 65, 85, 0.96)");
       strokePoly(g.seat_bottom, "#94a3b8", "rgba(51, 65, 85, 0.96)");
+      drawStem(g, w, h);
       strokePoly(g.plug, "#f87171", "rgba(71, 85, 105, 0.98)");
 
       drawValvePairLabels("Sit Boğazı", "Vena Contracta", "#cbd5e1");
     }
 
-    // Dimension callouts showing pipe and valve diameters to scale
     const smallFont = "10px ui-monospace, monospace";
     const pInTop = toScreen(g.x_inlet_mm, g.d1_mm / 2, w, h);
-    drawLabelPill(`D1: ⌀${Math.round(g.d1_mm)}mm`, pInTop.px + 4, Math.max(16, pInTop.py - 6), "#e2e8f0", "left", smallFont);
+    drawLabelPill(`D1: ⌀${Math.round(g.d1_mm)}mm`, pInTop.px + 4, Math.max(16, pInTop.py - 12), "#e2e8f0", "left", smallFont);
 
     const pValveTop = toScreen(g.x_seat_mm, g.dn_mm / 2, w, h);
-    drawLabelPill(`Vana: DN${Math.round(g.dn_mm)}`, pValveTop.px, Math.max(16, pValveTop.py - 6), "#e2e8f0", "center", smallFont);
+    drawLabelPill(`Vana: DN${Math.round(g.dn_mm)}`, pValveTop.px, Math.max(16, pValveTop.py - 12), "#e2e8f0", "center", smallFont);
 
     const pOutTop = toScreen(g.x_outlet_mm, g.d2_mm / 2, w, h);
-    drawLabelPill(`D2: ⌀${Math.round(g.d2_mm)}mm`, pOutTop.px - 4, Math.max(16, pOutTop.py - 6), "#e2e8f0", "right", smallFont);
+    drawLabelPill(`D2: ⌀${Math.round(g.d2_mm)}mm`, pOutTop.px - 4, Math.max(16, pOutTop.py - 12), "#e2e8f0", "right", smallFont);
 
-    if (Math.abs(g.d1_mm - g.dn_mm) > 1.0) {
+    if (w >= 460 && Math.abs(g.d1_mm - g.dn_mm) > 1.0) {
       const redText = g.d1_mm > g.dn_mm ? "Redüksiyon (D1→DN)" : "Genişletici (D1→DN)";
       const pMidIn = toScreen((g.x_inlet_mm + g.x_seat_mm) * 0.5, (g.d1_mm + g.dn_mm) * 0.26, w, h);
-      drawLabelPill(redText, pMidIn.px, Math.max(32, pMidIn.py - 4), "#e2e8f0", "center", smallFont);
+      drawLabelPill(redText, pMidIn.px, Math.max(32, pMidIn.py - 10), "#e2e8f0", "center", smallFont);
     }
 
-    if (Math.abs(g.d2_mm - g.dn_mm) > 1.0) {
+    if (w >= 460 && Math.abs(g.d2_mm - g.dn_mm) > 1.0) {
       const expText = g.d2_mm > g.dn_mm ? "Genişletici (DN→D2)" : "Redüksiyon (DN→D2)";
       const pMidOut = toScreen((g.x_outlet_mm + g.x_vc_mm) * 0.5, (g.d2_mm + g.dn_mm) * 0.26, w, h);
-      drawLabelPill(expText, pMidOut.px, Math.max(32, pMidOut.py - 4), "#e2e8f0", "center", smallFont);
+      drawLabelPill(expText, pMidOut.px, Math.max(32, pMidOut.py - 10), "#e2e8f0", "center", smallFont);
     }
+  }
+
+  function drawStreamlines(w, h) {
+    if (!showStreamlines || !streamlines.length) return;
+    ctx.save();
+    ctx.strokeStyle = "rgba(224, 242, 254, 0.26)";
+    ctx.lineWidth = 1.05;
+    ctx.beginPath();
+    for (const line of streamlines) {
+      const p0 = toScreen(line[0][0], line[0][1], w, h);
+      ctx.moveTo(p0.px, p0.py);
+      for (let k = 1; k < line.length; k++) {
+        const p = toScreen(line[k][0], line[k][1], w, h);
+        ctx.lineTo(p.px, p.py);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawVectors(w, h) {
+    if (!showVectors || !simData?.grid || !simData?.summary) return;
+    const { xs, ys, nx, ny, u, v, v_mag, cell_type } = simData.grid;
+    const vMax = Math.max(0.5, simData.summary.vena_contracta_velocity_m_s);
+    const stepI = Math.max(1, Math.floor(nx / 18));
+    const stepJ = Math.max(1, Math.floor(ny / 8));
+
+    ctx.save();
+    ctx.lineWidth = 1.3;
+    for (let j = Math.floor(stepJ / 2); j < ny; j += stepJ) {
+      for (let i = Math.floor(stepI / 2); i < nx; i += stepI) {
+        if (cell_type[j][i] === 0) continue;
+        const vm = v_mag[j][i];
+        if (vm < 1e-4) continue;
+        const p0 = toScreen(xs[i], ys[j], w, h);
+        const dirX = u[j][i] / vm;
+        const dirY = -v[j][i] / vm;
+        const len = 7 + 15 * Math.pow(Math.min(1.0, vm / vMax), 0.6);
+        const ex = p0.px + dirX * len;
+        const ey = p0.py + dirY * len;
+        const ratio = Math.min(1.0, vm / vMax);
+        ctx.strokeStyle = ratio > 0.65 ? "rgba(251, 191, 36, 0.88)" : "rgba(186, 230, 253, 0.82)";
+        ctx.beginPath();
+        ctx.moveTo(p0.px, p0.py);
+        ctx.lineTo(ex, ey);
+        const ang = Math.atan2(ey - p0.py, ex - p0.px);
+        const head = 4.2;
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - head * Math.cos(ang - 0.55), ey - head * Math.sin(ang - 0.55));
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - head * Math.cos(ang + 0.55), ey - head * Math.sin(ang + 0.55));
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   function drawParticles(w, h, dt = 0.016) {
@@ -395,12 +730,15 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     const domainSpan = Math.max(10.0, g.x_outlet_mm - g.x_inlet_mm);
     const speedScale = (domainSpan / vMax) * 0.45;
     const maxStep = domainSpan * 0.04;
+    const animate = !isPaused && !prefersReducedMotion;
     const buckets = {
       cav: [],
       wake: [],
       fast: [],
       normal: [],
     };
+    const bubbles = [];
+    const hasVapPockets = Boolean(simData.summary?.is_cavitating || simData.summary?.is_flashing);
 
     for (const p of particles) {
       p.prevX = p.x;
@@ -412,7 +750,7 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
         continue;
       }
 
-      if (!prefersReducedMotion) {
+      if (animate) {
         let dx = f.u * dt * speedScale;
         let dy = f.v * dt * speedScale;
         const step = Math.hypot(dx, dy);
@@ -429,38 +767,218 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
           Object.assign(p, spawnParticle(g, 0.0));
           continue;
         }
+        p.trail.push({ x: p.x, y: p.y });
+        if (p.trail.length > 5) p.trail.shift();
       }
 
-      const p0 = toScreen(p.prevX, p.prevY, w, h);
-      const p1 = toScreen(p.x, p.y, w, h);
       const speedRatio = Math.min(1.0, f.vm / vMax);
-      const seg = [p0.px, p0.py, p1.px, p1.py];
-      if (f.cell === 3) buckets.cav.push(seg);
-      else if (f.cell === 2) buckets.wake.push(seg);
-      else if (speedRatio > 0.65) buckets.fast.push(seg);
-      else buckets.normal.push(seg);
+      const pts = p.trail.length >= 2 ? p.trail : [{ x: p.prevX, y: p.prevY }, { x: p.x, y: p.y }];
+      const screenPts = pts.map((pt) => toScreen(pt.x, pt.y, w, h));
+      if (f.cell === 3) {
+        buckets.cav.push(screenPts);
+        if (hasVapPockets && bubbles.length < 40) bubbles.push(screenPts[screenPts.length - 1]);
+      } else if (f.cell === 2) {
+        buckets.wake.push(screenPts);
+      } else if (speedRatio > 0.65) {
+        buckets.fast.push(screenPts);
+      } else {
+        buckets.normal.push(screenPts);
+      }
     }
 
     ctx.save();
     const styles = [
-      ["cav", "#a5f3fc", 2.4],
-      ["wake", "rgba(165, 180, 252, 0.85)", 1.4],
-      ["fast", "rgba(56, 189, 248, 0.95)", 2.0],
-      ["normal", "rgba(255, 255, 255, 0.85)", 1.4],
+      ["cav", "#a5f3fc", 2.3],
+      ["wake", "rgba(196, 181, 253, 0.85)", 1.5],
+      ["fast", "rgba(56, 189, 248, 0.92)", 2.0],
+      ["normal", "rgba(255, 255, 255, 0.82)", 1.4],
     ];
     for (const [key, strokeStyle, lineWidth] of styles) {
-      const segs = buckets[key];
-      if (!segs.length) continue;
+      const trails = buckets[key];
+      if (!trails.length) continue;
       ctx.beginPath();
-      for (const [x0, y0, x1, y1] of segs) {
-        ctx.moveTo(x0, y0);
-        ctx.lineTo(x1, y1);
+      for (const tPts of trails) {
+        ctx.moveTo(tPts[0].px, tPts[0].py);
+        for (let k = 1; k < tPts.length; k++) {
+          ctx.lineTo(tPts[k].px, tPts[k].py);
+        }
       }
       ctx.strokeStyle = strokeStyle;
       ctx.lineWidth = lineWidth;
       ctx.stroke();
     }
+
+    if (bubbles.length) {
+      ctx.strokeStyle = "rgba(224, 242, 254, 0.92)";
+      ctx.lineWidth = 1.1;
+      for (let bIdx = 0; bIdx < bubbles.length; bIdx++) {
+        const pt = bubbles[bIdx];
+        ctx.beginPath();
+        ctx.arc(pt.px, pt.py, 2.0 + (bIdx % 3) * 0.8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
+  }
+
+  function drawCrosshair(canvasCtx, w, h) {
+    if (hoverWorldX === null || !simData?.geometry) return;
+    const g = simData.geometry;
+    if (hoverWorldX < g.x_inlet_mm || hoverWorldX > g.x_outlet_mm) return;
+    const p = toScreen(hoverWorldX, 0, w, h);
+    canvasCtx.save();
+    canvasCtx.strokeStyle = "rgba(248, 250, 252, 0.65)";
+    canvasCtx.lineWidth = 1.2;
+    canvasCtx.setLineDash([4, 3]);
+    canvasCtx.beginPath();
+    canvasCtx.moveTo(p.px, 8);
+    canvasCtx.lineTo(p.px, h - 8);
+    canvasCtx.stroke();
+    canvasCtx.restore();
+  }
+
+  function renderProfile() {
+    if (!profileCanvas || !profileCtx) return;
+    const w = profW || 850;
+    const h = profH || 126;
+    profileCtx.fillStyle = "#090d16";
+    profileCtx.fillRect(0, 0, w, h);
+
+    if (!axialProfile || !simData?.geometry) {
+      profileCtx.fillStyle = "#64748b";
+      profileCtx.font = "11px sans-serif";
+      profileCtx.textAlign = "center";
+      profileCtx.fillText("Eksenel profil verisi bekleniyor…", w / 2, h / 2 + 4);
+      return;
+    }
+
+    const g = simData.geometry;
+    const padX = 28;
+    const padTop = 14;
+    const padBot = 18;
+    const plotW = w - padX * 2;
+    const plotH = h - padTop - padBot;
+    const spanX = Math.max(1.0, g.x_outlet_mm - g.x_inlet_mm);
+    const xToPx = (xw) => padX + ((xw - g.x_inlet_mm) / spanX) * plotW;
+    const pToPy = (pv) => padTop + (1.0 - (pv - axialProfile.pMin) / Math.max(1e-5, axialProfile.pMax - axialProfile.pMin)) * plotH;
+    const vToPy = (vv) => padTop + (1.0 - vv / Math.max(1e-5, axialProfile.vMax)) * plotH;
+
+    profileCtx.save();
+    profileCtx.strokeStyle = "rgba(51, 80, 109, 0.45)";
+    profileCtx.lineWidth = 1;
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const gy = padTop + plotH * frac;
+      profileCtx.beginPath();
+      profileCtx.moveTo(padX, gy);
+      profileCtx.lineTo(w - padX, gy);
+      profileCtx.stroke();
+    }
+
+    for (const [xMark, label, col] of [
+      [g.x_seat_mm, "Sit", "rgba(148, 163, 184, 0.65)"],
+      [g.x_vc_mm, "VC", "rgba(251, 191, 36, 0.75)"],
+    ]) {
+      const mx = xToPx(xMark);
+      profileCtx.save();
+      profileCtx.strokeStyle = col;
+      profileCtx.setLineDash([3, 3]);
+      profileCtx.beginPath();
+      profileCtx.moveTo(mx, padTop);
+      profileCtx.lineTo(mx, h - padBot);
+      profileCtx.stroke();
+      profileCtx.setLineDash([]);
+      profileCtx.fillStyle = col;
+      profileCtx.font = "9px ui-monospace, monospace";
+      profileCtx.textAlign = "center";
+      profileCtx.fillText(label, mx, h - 5);
+      profileCtx.restore();
+    }
+
+    const { xs, p, v, pv, isLiquid } = axialProfile;
+    if (isLiquid && pv >= axialProfile.pMin && pv <= axialProfile.pMax) {
+      const pvY = pToPy(pv);
+      profileCtx.save();
+      profileCtx.beginPath();
+      let started = false;
+      for (let i = 0; i < xs.length; i++) {
+        if (p[i] <= pv) {
+          const px = xToPx(xs[i]);
+          const py = pToPy(p[i]);
+          if (!started) {
+            profileCtx.moveTo(px, pvY);
+            started = true;
+          }
+          profileCtx.lineTo(px, py);
+        } else if (started) {
+          profileCtx.lineTo(xToPx(xs[i - 1]), pvY);
+          started = false;
+        }
+      }
+      if (started) profileCtx.lineTo(xToPx(xs[xs.length - 1]), pvY);
+      profileCtx.closePath();
+      profileCtx.fillStyle = "rgba(239, 68, 68, 0.25)";
+      profileCtx.fill();
+
+      profileCtx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+      profileCtx.lineWidth = 1.2;
+      profileCtx.setLineDash([4, 3]);
+      profileCtx.beginPath();
+      profileCtx.moveTo(padX, pvY);
+      profileCtx.lineTo(w - padX, pvY);
+      profileCtx.stroke();
+      profileCtx.setLineDash([]);
+      profileCtx.fillStyle = "#fca5a5";
+      profileCtx.font = "9px ui-monospace, monospace";
+      profileCtx.textAlign = "left";
+      profileCtx.fillText(`Pv ${pv.toFixed(2)}`, padX + 4, Math.max(11, pvY - 3));
+      profileCtx.restore();
+    }
+
+    profileCtx.beginPath();
+    for (let i = 0; i < xs.length; i++) {
+      const px = xToPx(xs[i]);
+      const py = pToPy(p[i]);
+      if (i === 0) profileCtx.moveTo(px, py);
+      else profileCtx.lineTo(px, py);
+    }
+    profileCtx.strokeStyle = "#f59e0b";
+    profileCtx.lineWidth = 2.0;
+    profileCtx.stroke();
+    profileCtx.lineTo(xToPx(xs[xs.length - 1]), h - padBot);
+    profileCtx.lineTo(xToPx(xs[0]), h - padBot);
+    profileCtx.closePath();
+    const gradP = profileCtx.createLinearGradient(0, padTop, 0, h - padBot);
+    gradP.addColorStop(0, "rgba(245, 158, 11, 0.22)");
+    gradP.addColorStop(1, "rgba(245, 158, 11, 0.0)");
+    profileCtx.fillStyle = gradP;
+    profileCtx.fill();
+
+    profileCtx.beginPath();
+    for (let i = 0; i < xs.length; i++) {
+      const px = xToPx(xs[i]);
+      const py = vToPy(v[i]);
+      if (i === 0) profileCtx.moveTo(px, py);
+      else profileCtx.lineTo(px, py);
+    }
+    profileCtx.strokeStyle = "#38bdf8";
+    profileCtx.lineWidth = 1.6;
+    profileCtx.setLineDash([5, 3]);
+    profileCtx.stroke();
+    profileCtx.setLineDash([]);
+
+    profileCtx.font = "9px ui-monospace, monospace";
+    profileCtx.fillStyle = "#fbbf24";
+    profileCtx.textAlign = "left";
+    profileCtx.fillText(`${axialProfile.pMax.toFixed(1)} bar`, 4, padTop + 7);
+    profileCtx.fillText(`${axialProfile.pMin.toFixed(1)}`, 4, h - padBot);
+
+    profileCtx.fillStyle = "#7dd3fc";
+    profileCtx.textAlign = "right";
+    profileCtx.fillText(`${axialProfile.vMax.toFixed(1)} m/s`, w - 4, padTop + 7);
+    profileCtx.fillText("0", w - 4, h - padBot);
+
+    drawCrosshair(profileCtx, w, h);
+    profileCtx.restore();
   }
 
   let isVisible = true;
@@ -517,9 +1035,12 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
         Math.max(1, botRight.py - topLeft.py),
       );
       ctx.restore();
+      drawStreamlines(w, h);
       drawGeometry(w, h);
+      drawVectors(w, h);
       drawParticles(w, h, dt);
-      if (showParticles && !prefersReducedMotion) {
+      drawCrosshair(ctx, w, h);
+      if (showParticles && !isPaused && !prefersReducedMotion) {
         scheduleFrame();
       }
     } else {
@@ -530,6 +1051,31 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       ctx.fillText("Hesaplama bekleniyor…", w / 2, h / 2);
       ctx.restore();
     }
+  }
+
+  function setHudLines(px, py, w, h, lines, cellName, zoneColor) {
+    if (!hud) return;
+    const frag = document.createDocumentFragment();
+    for (const [label, text] of lines) {
+      const div = document.createElement("div");
+      const b = document.createElement("b");
+      b.textContent = label;
+      div.append(b, document.createTextNode(` ${text}`));
+      frag.appendChild(div);
+    }
+    const zoneEl = document.createElement("div");
+    zoneEl.style.color = zoneColor;
+    zoneEl.style.fontSize = "0.75rem";
+    zoneEl.style.fontWeight = "600";
+    zoneEl.style.marginTop = "2px";
+    zoneEl.textContent = cellName;
+    frag.appendChild(zoneEl);
+    hud.replaceChildren(frag);
+    hud.hidden = false;
+    const hudW = hud.offsetWidth || 240;
+    const hudH = hud.offsetHeight || 100;
+    hud.style.left = `${Math.min(Math.max(8, w - hudW - 8), Math.max(8, px + 12))}px`;
+    hud.style.top = `${Math.min(Math.max(8, h - hudH - 8), Math.max(8, py + 12))}px`;
   }
 
   function handleMouseMove(evt) {
@@ -543,10 +1089,14 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
     const { x, y } = toWorld(px, py, w, h);
     const { xs, ys } = simData.grid;
     if (x < xs[0] || x > xs[xs.length - 1] || y < ys[0] || y > ys[ys.length - 1]) {
+      hoverWorldX = null;
       hud.hidden = true;
+      renderProfile();
+      if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
       return;
     }
 
+    hoverWorldX = x;
     const f = sampleField(x, y);
     const g = simData.geometry;
     const xFlangeIn = g.x_flange_in_mm ?? (-0.45 * g.dn_mm);
@@ -574,42 +1124,74 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       zoneColor = "#34d399";
     }
 
-    const makeHudLine = (label, text) => {
-      const div = document.createElement("div");
-      const b = document.createElement("b");
-      b.textContent = label;
-      div.append(b, document.createTextNode(` ${text}`));
-      return div;
-    };
-    const zoneEl = document.createElement("div");
-    zoneEl.style.color = zoneColor;
-    zoneEl.style.fontSize = "0.75rem";
-    zoneEl.style.fontWeight = "600";
-    zoneEl.style.marginTop = "2px";
-    zoneEl.textContent = cellName;
-    hud.replaceChildren(
-      makeHudLine("Konum:", `X = ${x.toFixed(1)} mm | r = ${Math.abs(y).toFixed(1)} mm`),
-      makeHudLine("Hız:", `${f.vm.toFixed(1)} m/s (u: ${f.u >= 0 ? "+" : ""}${f.u.toFixed(1)}, v: ${f.v >= 0 ? "+" : ""}${f.v.toFixed(1)})`),
-      makeHudLine("Basınç:", `${f.p.toFixed(3)} bar(a) | Mach: ${f.m.toFixed(2)}`),
-      zoneEl,
+    setHudLines(
+      px,
+      py,
+      w,
+      h,
+      [
+        ["Konum:", `X = ${x.toFixed(1)} mm | r = ${Math.abs(y).toFixed(1)} mm`],
+        ["Hız:", `${f.vm.toFixed(1)} m/s (u: ${f.u >= 0 ? "+" : ""}${f.u.toFixed(1)}, v: ${f.v >= 0 ? "+" : ""}${f.v.toFixed(1)})`],
+        ["Basınç:", `${f.p.toFixed(3)} bar(a) | Mach: ${f.m.toFixed(2)}`],
+      ],
+      cellName,
+      zoneColor,
     );
-    hud.hidden = false;
-    const hudW = hud.offsetWidth || 240;
-    const hudH = hud.offsetHeight || 100;
-    hud.style.left = `${Math.min(Math.max(8, w - hudW - 8), Math.max(8, px + 12))}px`;
-    hud.style.top = `${Math.min(Math.max(8, h - hudH - 8), Math.max(8, py + 12))}px`;
+    renderProfile();
+    if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
   }
 
   function handleMouseLeave() {
+    hoverWorldX = null;
     if (hud) hud.hidden = true;
+    renderProfile();
+    if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
+  }
+
+  function handleProfileMove(evt) {
+    if (!profileCanvas || !axialProfile || !simData?.geometry) return;
+    const rect = profileCanvas.getBoundingClientRect();
+    const px = evt.clientX - rect.left;
+    const g = simData.geometry;
+    const { x } = toWorld(px, rect.height * 0.5, rect.width, rect.height);
+    if (x < g.x_inlet_mm || x > g.x_outlet_mm) {
+      handleMouseLeave();
+      return;
+    }
+    hoverWorldX = x;
+    const xs = axialProfile.xs;
+    const idx = Math.min(xs.length - 1, Math.max(0, Math.round(((x - xs[0]) / Math.max(1e-6, xs[xs.length - 1] - xs[0])) * (xs.length - 1))));
+    const pVal = axialProfile.p[idx];
+    const vVal = axialProfile.v[idx];
+    const pMain = toScreen(x, 0, cachedW, cachedH);
+    setHudLines(
+      pMain.px,
+      cachedH * 0.5,
+      cachedW,
+      cachedH,
+      [
+        ["Kesit Konumu:", `X = ${x.toFixed(1)} mm`],
+        ["Min. Statik Basınç:", `${pVal.toFixed(3)} bar(a)`],
+        ["Maks. Eksenel Hız:", `${vVal.toFixed(1)} m/s`],
+      ],
+      "Eksenel Profil İmleci",
+      "#38bdf8",
+    );
+    renderProfile();
+    if (isPaused || prefersReducedMotion || !showParticles) scheduleFrame();
   }
 
   canvas.addEventListener("mousemove", handleMouseMove);
   canvas.addEventListener("mouseleave", handleMouseLeave);
+  if (profileCanvas) {
+    profileCanvas.addEventListener("mousemove", handleProfileMove);
+    profileCanvas.addEventListener("mouseleave", handleMouseLeave);
+  }
 
   const handleLayerChange = (e) => {
     activeLayer = e.target.value;
     heatmapDirty = true;
+    updateColorbar();
     scheduleFrame();
   };
   if (layerSel) layerSel.addEventListener("change", handleLayerChange);
@@ -621,15 +1203,83 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
   };
   if (partCheck) partCheck.addEventListener("change", handlePartChange);
 
+  const handleStreamChange = (e) => {
+    showStreamlines = e.target.checked;
+    scheduleFrame();
+  };
+  if (streamCheck) streamCheck.addEventListener("change", handleStreamChange);
+
+  const handleVecChange = (e) => {
+    showVectors = e.target.checked;
+    scheduleFrame();
+  };
+  if (vecCheck) vecCheck.addEventListener("change", handleVecChange);
+
+  const handlePlayToggle = () => {
+    isPaused = !isPaused;
+    if (playBtn) {
+      playBtn.setAttribute("aria-pressed", String(isPaused));
+      playBtn.textContent = isPaused ? "▶ Oynat" : "⏸ Duraklat";
+    }
+    lastFrameTs = 0;
+    scheduleFrame();
+  };
+  if (playBtn) playBtn.addEventListener("click", handlePlayToggle);
+
+  const handleExportPng = () => {
+    if (!simData?.summary) return;
+    const scale = cachedDpr || 1;
+    const headerH = 38;
+    const outW = canvas.width;
+    const profExportH = profileCanvas ? profileCanvas.height : 0;
+    const outH = Math.round(headerH * scale) + canvas.height + profExportH;
+
+    const exp = document.createElement("canvas");
+    exp.width = outW;
+    exp.height = outH;
+    const ectx = exp.getContext("2d");
+    ectx.fillStyle = "#090d16";
+    ectx.fillRect(0, 0, outW, outH);
+
+    const s = simData.summary;
+    ectx.save();
+    ectx.scale(scale, scale);
+    ectx.fillStyle = "#e2e8f0";
+    ectx.font = "600 13px sans-serif";
+    ectx.fillText(`2D CFD Akış Kesiti — Vana: ${(s.valve_type || "globe").toUpperCase()} | DN${Math.round(simData.geometry?.dn_mm || 0)}`, 14, 17);
+    ectx.fillStyle = "#94a3b8";
+    ectx.font = "11px ui-monospace, monospace";
+    ectx.fillText(`V1=${s.inlet_velocity_m_s} m/s  V_vc=${s.vena_contracta_velocity_m_s} m/s  P_vc=${s.p_vc_bar} bar  Mach=${s.max_mach}`, 14, 32);
+    ectx.restore();
+
+    const yCanvas = Math.round(headerH * scale);
+    ectx.drawImage(canvas, 0, yCanvas);
+    if (profileCanvas && profExportH > 0) {
+      ectx.drawImage(profileCanvas, 0, yCanvas + canvas.height);
+    }
+
+    const link = document.createElement("a");
+    link.href = exp.toDataURL("image/png");
+    link.download = `flow_2d_cfd_${s.valve_type || "globe"}.png`;
+    link.click();
+  };
+  if (pngBtn) pngBtn.addEventListener("click", handleExportPng);
+
   const handleVisibility = () => {
     if (document.hidden) lastFrameTs = 0;
     else if (isVisible) scheduleFrame();
   };
   document.addEventListener("visibilitychange", handleVisibility);
-  window.addEventListener("resize", scheduleFrame);
 
-  // Initial render
+  const handleResize = () => {
+    syncCanvasSize();
+    renderProfile();
+    scheduleFrame();
+  };
+  window.addEventListener("resize", handleResize);
+
   scheduleFrame();
+  renderProfile();
 
   return {
     update(data) {
@@ -637,6 +1287,10 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       heatmapDirty = true;
       lastFrameTs = 0;
       initParticles(280);
+      buildStreamlines();
+      buildAxialProfile();
+      updateColorbar();
+      renderProfile();
       scheduleFrame();
       if (data?.summary) {
         const s = data.summary;
@@ -649,6 +1303,16 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
         setTxt("f2d-vvc", `${s.vena_contracta_velocity_m_s} m/s`);
         setTxt("f2d-v2", `${s.outlet_velocity_m_s} m/s`);
         setTxt("f2d-pvc", `${s.p_vc_bar} bar`);
+        setTxt("f2d-mach", `${Number(s.max_mach ?? 0).toFixed(2)}`);
+
+        const reVal = Number(s.reynolds_inlet ?? 0);
+        const reStr = reVal >= 1e4 ? `${(reVal / 1e4).toFixed(1)}×10⁴` : Math.round(reVal).toLocaleString("tr-TR");
+        const reRegime = reVal < 2300 ? "Lam." : (reVal < 4000 ? "Geçiş" : "Türb.");
+        setTxt("f2d-re", `${reStr} (${reRegime})`);
+
+        if (profPvLeg) {
+          profPvLeg.hidden = (s.fluid_type || "liquid") !== "liquid";
+        }
 
         let cavStatus = "Normal Subkritik";
         let cavColor = "#22c55e";
@@ -675,10 +1339,18 @@ export function createFlow2DViewer(canvasId = "flow2d-canvas", hudId = "flow2d-h
       if (ro) ro.disconnect();
       canvas.removeEventListener("mousemove", handleMouseMove);
       canvas.removeEventListener("mouseleave", handleMouseLeave);
+      if (profileCanvas) {
+        profileCanvas.removeEventListener("mousemove", handleProfileMove);
+        profileCanvas.removeEventListener("mouseleave", handleMouseLeave);
+      }
       if (layerSel) layerSel.removeEventListener("change", handleLayerChange);
       if (partCheck) partCheck.removeEventListener("change", handlePartChange);
+      if (streamCheck) streamCheck.removeEventListener("change", handleStreamChange);
+      if (vecCheck) vecCheck.removeEventListener("change", handleVecChange);
+      if (playBtn) playBtn.removeEventListener("click", handlePlayToggle);
+      if (pngBtn) pngBtn.removeEventListener("click", handleExportPng);
       document.removeEventListener("visibilitychange", handleVisibility);
-      window.removeEventListener("resize", scheduleFrame);
+      window.removeEventListener("resize", handleResize);
     },
   };
 }

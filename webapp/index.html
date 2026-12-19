@@ -718,11 +718,47 @@
               <label class="flow2d-opt check-opt">
                 <input type="checkbox" id="flow2d-particles" checked> Parçacıklar
               </label>
+              <label class="flow2d-opt check-opt">
+                <input type="checkbox" id="flow2d-streamlines" checked> Akım Çizgileri
+              </label>
+              <label class="flow2d-opt check-opt">
+                <input type="checkbox" id="flow2d-vectors"> Vektörler
+              </label>
+              <button type="button" class="flow2d-action-btn" id="flow2d-play" title="Animasyonu duraklat / oynat" aria-pressed="false">⏸ Duraklat</button>
+              <button type="button" class="flow2d-action-btn" id="flow2d-export-png" title="2D CFD kesitini PNG olarak indir">📷 PNG</button>
             </div>
           </div>
           <div class="flow2d-canvas-wrap">
             <canvas id="flow2d-canvas" width="960" height="340" role="img" aria-label="2D Eksenel Akış Simülasyonu"></canvas>
             <div id="flow2d-hud" class="flow2d-hud" hidden></div>
+          </div>
+          <div class="flow2d-colorbar" id="flow2d-colorbar">
+            <span class="flow2d-cb-title" id="flow2d-cb-title">Hız Ölçeği (m/s)</span>
+            <div class="flow2d-cb-scale">
+              <div class="flow2d-cb-bar" id="flow2d-cb-bar">
+                <span class="flow2d-cb-pv-mark" id="flow2d-cb-pv-mark" hidden>Pv</span>
+              </div>
+              <div class="flow2d-cb-axis">
+                <span class="flow2d-cb-ticks" id="flow2d-cb-min">0.0</span>
+                <span class="flow2d-cb-ticks" id="flow2d-cb-mid">50.0</span>
+                <span class="flow2d-cb-ticks" id="flow2d-cb-max">100.0</span>
+              </div>
+            </div>
+            <div class="flow2d-cb-chips">
+              <span class="flow2d-cb-chip"><i class="flow2d-chip-dot cav"></i>Kavitasyon (P ≤ Pv)</span>
+              <span class="flow2d-cb-chip"><i class="flow2d-chip-dot wake"></i>Girdap (Wake)</span>
+            </div>
+          </div>
+          <div class="flow2d-profile-wrap">
+            <div class="flow2d-profile-head">
+              <span class="flow2d-profile-title">Eksenel Profil — Basınç Toparlanması &amp; Hız</span>
+              <div class="flow2d-profile-legend">
+                <span class="flow2d-prof-leg p"><i class="flow2d-leg-line p"></i>Statik Basınç P(x)</span>
+                <span class="flow2d-prof-leg v"><i class="flow2d-leg-line v"></i>Hız |V|(x)</span>
+                <span class="flow2d-prof-leg pv" id="flow2d-prof-pv-leg"><i class="flow2d-leg-line pv"></i>Buhar Basıncı Pv</span>
+              </div>
+            </div>
+            <canvas id="flow2d-profile" width="960" height="126" role="img" aria-label="Eksenel Basınç ve Hız Profili"></canvas>
           </div>
           <div class="flow2d-metrics" id="flow2d-metrics">
             <span class="f2d-tag">Giriş Hızı V₁: <b id="f2d-v1">-</b></span>
@@ -731,6 +767,8 @@
             <span class="f2d-tag">Çıkış Hızı V₂: <b id="f2d-v2">-</b></span>
             <span class="f2d-tag">Vena Contracta P_vc: <b id="f2d-pvc">-</b></span>
             <span class="f2d-tag" id="f2d-cav-badge">Durum: <b id="f2d-cav">-</b></span>
+            <span class="f2d-tag">Mach_max: <b id="f2d-mach">-</b></span>
+            <span class="f2d-tag">Re₁: <b id="f2d-re">-</b></span>
           </div>
         </div>
 

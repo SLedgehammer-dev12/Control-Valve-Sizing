@@ -38,6 +38,8 @@ class Flow2DSummary:
     contraction_coef: float
     reynolds_inlet: float
     valve_type: str = "globe"
+    pv_bar: float = 0.0
+    fluid_type: str = "liquid"
 
 
 @dataclass(frozen=True)
@@ -175,7 +177,8 @@ def simulate_flow_2d(
 
     dp = max(0.001, p1 - p2)
     fl_sq = fl_val * fl_val
-    is_compressible = str(fluid_type).lower().strip() in ("gas", "steam")
+    fluid_key = str(fluid_type).lower().strip()
+    is_compressible = fluid_key in ("gas", "steam")
     p_vc = p1 - (dp / fl_sq)
     if is_compressible:
         p_floor = max(0.005, p1 * 0.25)
@@ -253,6 +256,8 @@ def simulate_flow_2d(
         contraction_coef=round(cc, 3),
         reynolds_inlet=round(re_inlet, 0),
         valve_type=vtype,
+        pv_bar=round(pv, 3),
+        fluid_type="gas" if fluid_key == "gas" else ("steam" if fluid_key == "steam" else "liquid"),
     )
 
     seeds = _generate_streamline_seeds(r1, x_in, count=13)

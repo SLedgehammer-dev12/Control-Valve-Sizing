@@ -239,6 +239,8 @@ def test_flow_2d_gas_choked_physics_and_aliases():
     assert res_gas.summary.outlet_velocity_m_s > res_gas.summary.inlet_velocity_m_s
     assert not res_gas.summary.is_cavitating
     assert not res_gas.summary.is_flashing
+    assert res_gas.summary.fluid_type == "gas"
+    assert res_gas.summary.pv_bar == 0.0
 
     for raw, canonical in (("vport", "ball"), ("eccentric", "ball"), ("angle", "angle_cage")):
         res_alias = simulate_flow_2d(
@@ -254,3 +256,5 @@ def test_flow_2d_gas_choked_physics_and_aliases():
             valve_type=raw,
         )
         assert res_alias.summary.valve_type == canonical
+        assert res_alias.summary.fluid_type == "liquid"
+        assert res_alias.summary.pv_bar == 0.02
