@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
+from typing import Any
 
 from units import UNIT_MAPS
 
@@ -47,7 +48,7 @@ def build_project_payload(service: str, data: dict) -> dict:
 
 def dump_project_json(service: str, data: dict) -> str:
     """Serialize a project payload to JSON string."""
-    return json.dumps(build_project_payload(service, data), ensure_ascii=False, indent=2)
+    return json.dumps(build_project_payload(service, data), ensure_ascii=False, indent=2, allow_nan=False)
 
 
 def migrate_project_payload(payload: dict) -> dict:
@@ -100,6 +101,8 @@ def validate_project_payload(payload: dict) -> None:
                 raise ValueError(f"Proje verisinde '{key}' sonlu bir sayisal deger olmalidir.")
             if ("density" in key or "pipe" in key or "roughness" in key) and value <= 0:
                 raise ValueError(f"Proje verisinde '{key}' pozitif olmalidir: {value}.")
+        elif isinstance(value, (dict, list)):
+            _validate_nested_finiteness(value, key)
     for key, allowed in UNIT_VALIDATORS.items():
         if key not in data:
             continue
@@ -115,6 +118,17 @@ def validate_project_payload(payload: dict) -> None:
         raise ValueError(f"Proje verisinde gecersiz birim: '{key}' = {value!r}.")
 
 
+def _validate_nested_finiteness(node: Any, path: str) -> None:
+    if isinstance(node, dict):
+        for k, v in node.items():
+            _validate_nested_finiteness(v, f"{path}.{k}")
+    elif isinstance(node, list):
+        for idx, v in enumerate(node):
+            _validate_nested_finiteness(v, f"{path}[{idx}]")
+    elif isinstance(node, (int, float)) and not isinstance(node, bool) and not math.isfinite(node):
+        raise ValueError(f"Proje verisinde '{path}' sonlu bir sayisal deger olmalidir.")
+
+
 def _reject_non_finite(token: str) -> None:
     raise ValueError(f"Proje verisinde sonlu sayisal bir deger olmalidir (gecersiz sabit: {token}).")
 
@@ -125,4 +139,4 @@ def load_project_json(text: str) -> dict:
         raise ValueError("Proje dosyasi boyutu izin verilen siniri (512 KB) asiyor.")
     payload = json.loads(text, parse_constant=_reject_non_finite)
     validate_project_payload(payload)
-    return migrate_project_payload(payload)
+    return payload

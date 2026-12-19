@@ -317,3 +317,241 @@ def test_coverage_for_audit_branches():
     assert jt_pr.t2_c < 25.0
     jt_h2 = calc_joule_thomson_drop("Sentez-Unknown-H2", 50.0, 10.0, 25.0)
     assert jt_h2.t2_c >= 25.0
+
+
+def test_audit_phase1_phase2_api_and_thermodynamics():
+    from api import _evaluate_two_phase_gas, _evaluate_two_phase_liquid, _evaluate_two_phase_steam
+    from valve_3d import build_valve_figure
+    from vendor_catalog import get_vendor_options
+
+    f2d = client.post(
+        "/api/flow-simulation-2d",
+        json={
+            "d1_mm": 50.0,
+            "d2_mm": 50.0,
+            "dn_mm": 50.0,
+            "p1_bar": 10.0,
+            "p2_bar": 5.0,
+            "pv_bar": 0.023,
+            "density_kg_m3": 998.0,
+            "flow_rate_m3_h": 25.0,
+            "opening_pct": 65.0,
+            "valve_type": "angle_cage",
+        },
+    )
+    assert f2d.status_code == 200
+    assert f2d.json()["summary"]["valve_type"] == "angle_cage"
+
+    tp_liq = _evaluate_two_phase_liquid(
+        p1_bar=10.0,
+        p2_bar=4.5,
+        pv_bar=0.023,
+        temperature_c=25.0,
+        density_kg_m3=998.0,
+        flow_m3h=20.0,
+        required_cv=15.0,
+        valve_dn_mm=50.0,
+        fl=0.90,
+    )
+    assert not tp_liq["is_flashing"]
+    assert "Flashing" not in tp_liq["regime"]
+
+    tp_stm = _evaluate_two_phase_steam(p1_bar=10.0, p2_bar=5.0, temperature_c=179.0)
+    assert tp_stm["quality_x"] > 0.95
+
+    h2_res = client.post(
+        "/api/size/gas",
+        json={
+            "flow_value": 500.0,
+            "flow_unit": "nm3h",
+            "pressure_unit": "bar_a",
+            "p1_value": 20.0,
+            "p2_value": 5.0,
+            "temperature_value": 25.0,
+            "temperature_unit": "C",
+            "gas_preset": "Hidrojen",
+            "gas_model": "auto",
+        },
+    )
+    assert h2_res.status_code == 200
+    assert h2_res.json()["temperature_outlet_c"] > 25.0
+
+    nh3_res = client.post(
+        "/api/size/gas",
+        json={
+            "flow_value": 300.0,
+            "flow_unit": "nm3h",
+            "pressure_unit": "bar_a",
+            "p1_value": 6.0,
+            "p2_value": 4.0,
+            "temperature_value": 35.0,
+            "temperature_unit": "C",
+            "gas_preset": "Amonyak",
+            "gas_model": "ideal",
+        },
+    )
+    assert nh3_res.status_code == 200
+    assert "AH" in nh3_res.json()["valve_spec"]["packing_standard"]
+
+    bfly_vendor = next(k for k in get_vendor_options() if "bfly" in k or "butterfly" in k)
+    mc_payload = {
+        "service": "liquid",
+        "cases": [
+            {"name": "Min", "flow": 5.0, "p1_bar_a": 10.0, "p2_bar_a": 2.0, "temperature_c": 25.0},
+            {"name": "Max", "flow": 40.0, "p1_bar_a": 10.0, "p2_bar_a": 2.0, "temperature_c": 25.0},
+        ],
+        "base_fluid_data": {"density_kg_m3": 998.0, "vapor_pressure_bar_a": 0.023, "critical_pressure_bar_a": 220.64},
+        "vendor": bfly_vendor,
+    }
+    mc_bfly = client.post("/api/size/multi-case", json=mc_payload)
+    assert mc_bfly.status_code == 200
+    mc_globe = client.post("/api/size/multi-case", json={**mc_payload, "vendor": "fisher_globe_eqpct"})
+    assert mc_globe.status_code == 200
+    assert mc_bfly.json()["candidates"][0]["valve"]["cv_rated"] != mc_globe.json()["candidates"][0]["valve"]["cv_rated"]
+    assert (
+        mc_bfly.json()["candidates"][0]["case_details"]["Max"]["required_cv"]
+        != mc_globe.json()["candidates"][0]["case_details"]["Max"]["required_cv"]
+    )
+
+    mesh_bfly = client.get("/api/valve-mesh?dn=100&valve_type=butterfly")
+    assert mesh_bfly.status_code == 200
+    assert "Klape/Disk" in {p["name"] for p in mesh_bfly.json()["parts"]}
+    mesh_ball = client.get("/api/valve-mesh?dn=100&valve_type=ball")
+    assert mesh_ball.status_code == 200
+    assert "Küresel Klape" in {p["name"] for p in mesh_ball.json()["parts"]}
+    mesh_angle = client.get("/api/valve-mesh?dn=100&valve_type=angle_cage")
+    assert mesh_angle.status_code == 200
+    assert "Kafes" in {p["name"] for p in mesh_angle.json()["parts"]}
+    assert len(build_valve_figure(100.0, valve_type="butterfly").data) == len(mesh_bfly.json()["parts"])
+
+    tp_meth = _evaluate_two_phase_liquid(
+        p1_bar=8.0,
+        p2_bar=0.5,
+        pv_bar=1.5,
+        temperature_c=65.0,
+        density_kg_m3=750.0,
+        flow_m3h=25.0,
+        required_cv=20.0,
+        valve_dn_mm=50.0,
+        fl=0.90,
+        fluid_name="Methanol",
+    )
+    assert tp_meth["is_flashing"]
+    tp_inlet = _evaluate_two_phase_liquid(
+        p1_bar=8.0,
+        p2_bar=2.0,
+        pv_bar=1.5,
+        temperature_c=65.0,
+        density_kg_m3=750.0,
+        flow_m3h=25.0,
+        required_cv=20.0,
+        valve_dn_mm=50.0,
+        fl=0.90,
+        fluid_name="Methanol",
+        inlet_quality_x=0.1,
+    )
+    assert tp_inlet["quality_x"] == 0.1
+    tp_cav = _evaluate_two_phase_liquid(
+        p1_bar=10.0,
+        p2_bar=2.0,
+        pv_bar=1.0,
+        temperature_c=25.0,
+        density_kg_m3=998.0,
+        flow_m3h=25.0,
+        required_cv=20.0,
+        valve_dn_mm=50.0,
+        fl=0.90,
+    )
+    assert tp_cav["sigma"] < 1.5
+    tp_gas_dry = _evaluate_two_phase_gas(5.0, 4.0, 25.0, "Air", {"average_molecular_weight": 28.97}, gas_model="ideal")
+    assert tp_gas_dry["is_condensing"] is False
+    tp_gas_hyd = _evaluate_two_phase_gas(
+        80.0,
+        15.0,
+        5.0,
+        "Doğal Gaz",
+        {"specific_gravity": 0.65},
+        composition=[{"component": "Methane", "fraction_pct": 85.0}, {"component": "Propane", "fraction_pct": 15.0}],
+        composition_basis="mass",
+    )
+    assert tp_gas_hyd["enabled"] is True
+
+
+def test_audit_phase2_engine_and_reporting():
+    from datasheet_isa20 import build_isa20_datasheet
+    from fluid_properties import evaluate_gas_phase_state, evaluate_liquid_preset
+    from packing_emissions import recommend_packing_system
+    from two_phase import cavitation_severity
+    from valve_selection import derated_mawp_bar, recommend_alloy_material
+
+    sample = {
+        "required_cv": 35.0,
+        "required_kv": 30.2,
+        "valve_dn_mm": 50,
+        "valve_inch": '2"',
+        "rated_cv": 55.0,
+        "rated_kv": 47.6,
+        "delta_p_bar": 3.0,
+        "opening_percent": 65.0,
+        "is_choked": False,
+        "design_margin_pct": 15.0,
+        "flow_characteristic": "equal_percentage",
+        "velocity": {"pipe_out_m_s": 2.1},
+        "intermediate_values": {"FL_valve_only": 0.9, "Pv_bar": 0.023, "Pc_bar": 220.64, "Z": 0.95, "k": 1.3},
+        "extra": {"p1": 10.0, "p2": 7.0, "flow": 25.0, "density": 998.0, "temperature_c": 25.0},
+        "valve_spec": {"pressure_class_recommended": "CL300"},
+    }
+    for lower_srv, upper_srv in (("gas", "Gas"), ("liquid", "Liquid"), ("steam", "Steam")):
+        low_notes = build_isa20_datasheet("CV-1", "Test", "L-1", "PID-1", lower_srv, "Water", sample).engineering_notes
+        up_notes = build_isa20_datasheet("CV-1", "Test", "L-1", "PID-1", upper_srv, "Water", sample).engineering_notes
+        assert low_notes == up_notes
+
+    liq_res = size_liquid_valve(
+        LiquidSizingInput(
+            flow_m3h=25.0,
+            inlet_pressure_bar_a=8.0,
+            outlet_pressure_bar_a=5.0,
+            density_kg_m3=998.0,
+            vapor_pressure_bar_a=0.023,
+            critical_pressure_bar_a=220.64,
+            viscosity_pa_s=0.00089,
+            fl=0.90,
+        )
+    )
+    pdf_bytes = build_pdf_report("liquid", {"density_kg_m3": 998.0}, liq_res)
+    assert pdf_bytes.startswith(b"%PDF")
+
+    assert derated_mawp_bar("CL300", 435.0, material_group="WCB") == 0.0
+    assert derated_mawp_bar("CL300", 700.0, material_group="WC6") == 0.0
+    assert recommend_alloy_material("liquid", "Hydrochloric Acid", 40.0).nace_compliant is False
+    assert recommend_packing_system("liquid", "Hydrochloric Acid", 40.0, 5.0).nace_mr0175_compliant is False
+
+    assert cavitation_severity(1.80, fl=0.60) != "Flashing / tam kavitasyon"
+    assert evaluate_gas_phase_state("Karbondioksit", 80.0, 31.0)["is_condensed"] is False
+    assert evaluate_liquid_preset("Water", 1.0, 400.0)["phase_diagnostic"]["is_boiled_at_inlet"] is True
+
+
+def test_audit_phase3_launcher_and_project_io(monkeypatch):
+    import sys
+
+    import app_web_launcher
+    from project_io import validate_project_payload
+
+    port = app_web_launcher._find_free_port(start_port=18501, max_tries=5)
+    assert isinstance(port, int) and port > 0
+
+    monkeypatch.setitem(sys.modules, "tkinter", None)
+    assert app_web_launcher._run_mini_gui("http://127.0.0.1:8501", lambda: None) is False
+
+    bad_payload = {
+        "project_type": "control_valve_sizing",
+        "service": "gas",
+        "data": {
+            "gas_flow_nm3h": 800.0,
+            "gas_p1": 8.0,
+            "gas_p2": 6.0,
+            "gas_rows": [{"component": "Methane", "fraction_pct": float("nan")}],
+        },
+    }
+    with pytest.raises(ValueError, match="sonlu"):
+        validate_project_payload(bad_payload)

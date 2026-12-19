@@ -8,6 +8,7 @@ and minimum preheater temperature requirements to prevent freezing/clathrate for
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 import CoolProp.CoolProp as CP  # noqa: N817
@@ -74,6 +75,9 @@ def _resolve_coolprop_fluid_name(fluid: str) -> str:
         "Etan": "Ethane",
         "Butane": "Butane",
         "Bütan": "Butane",
+        "Ammonia": "Ammonia",
+        "Amonyak": "Ammonia",
+        "NH3": "Ammonia",
         "CH4": "Methane",
         "C2H6": "Ethane",
         "C3H8": "Propane",
@@ -119,7 +123,10 @@ def _calc_isenthalpic_t2(
         pass
     dp_bar = (p1_pa - p2_pa) / 1e5
     fl_low = cp_fluid.lower()
-    if any(tok in fl_low for tok in ("hydrogen", "h2", "helium", "he", "sentez")):
+    is_pure_h2_he = bool(re.search(r"\b(hydrogen|hidrojen|h2|helium|helyum|he)\b", fl_low)) and not any(
+        tok in fl_low for tok in ("h2-ng", "ng", "co2", "sulfide", "blend", "methane", "natural")
+    )
+    if is_pure_h2_he:
         mu_approx = -0.03
     elif any(tok in fl_low for tok in ("methane", "natural", "dogal", "doğal")):
         mu_approx = 0.45

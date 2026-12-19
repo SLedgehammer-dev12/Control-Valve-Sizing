@@ -155,7 +155,7 @@
                 <span>Çıkış basıncı P2</span>
                 <input id="liquid-p2" type="number" step="any" value="5" placeholder="P2...">
               </label>
-              <span class="field-validation-msg" id="liquid-p2-warning" hidden></span>
+              <span class="field-validation-msg" id="liquid-p2-warning" role="alert" hidden></span>
             </div>
           </div>
 
@@ -170,11 +170,11 @@
             </div>
             <div class="preset-selection-block">
               <div class="preset-category-chips" id="liquid-category-chips">
-                <button type="button" class="chip-btn active" data-cat="all">Tümü</button>
-                <button type="button" class="chip-btn" data-cat="water">💧 Su & Kondensat</button>
-                <button type="button" class="chip-btn" data-cat="hc">⛽ Hidrokarbonlar</button>
-                <button type="button" class="chip-btn" data-cat="chem">🧪 Asit & Kimyasal</button>
-                <button type="button" class="chip-btn" data-cat="cryo">❄️ Kriyojenik</button>
+                <button type="button" class="chip-btn active" data-cat="all" aria-pressed="true">Tümü</button>
+                <button type="button" class="chip-btn" data-cat="water" aria-pressed="false">💧 Su & Kondensat</button>
+                <button type="button" class="chip-btn" data-cat="hc" aria-pressed="false">⛽ Hidrokarbonlar</button>
+                <button type="button" class="chip-btn" data-cat="chem" aria-pressed="false">🧪 Asit & Kimyasal</button>
+                <button type="button" class="chip-btn" data-cat="cryo" aria-pressed="false">❄️ Kriyojenik</button>
               </div>
               <div class="preset-search-box">
                 <input type="text" id="liquid-preset-filter" aria-label="Sıvı preset filtrele" placeholder="🔍 Preset filtrele (örn. su, amonyak, propan)..." class="filter-input">
@@ -199,7 +199,7 @@
                 <input id="liquid-viscosity" type="number" step="any" value="0.00089">
               </label>
             </div>
-            <div class="phase-alert-banner" id="liquid-phase-alert" hidden>
+            <div class="phase-alert-banner" id="liquid-phase-alert" role="alert" hidden>
               <div class="phase-alert-icon">♨️</div>
               <div class="phase-alert-body">
                 <div class="phase-alert-title" id="liquid-phase-alert-title">Faz Uyarısı: Girişte Buharlaşma / Kaynama</div>
@@ -277,7 +277,7 @@
                 <span>Çıkış basıncı P2</span>
                 <input id="gas-p2" type="number" step="any" value="6" placeholder="P2...">
               </label>
-              <span class="field-validation-msg" id="gas-p2-warning" hidden></span>
+              <span class="field-validation-msg" id="gas-p2-warning" role="alert" hidden></span>
             </div>
           </div>
 
@@ -292,11 +292,11 @@
             </div>
             <div class="preset-selection-block">
               <div class="preset-category-chips" id="gas-category-chips">
-                <button type="button" class="chip-btn active" data-cat="all">Tümü</button>
-                <button type="button" class="chip-btn" data-cat="natgas">🔥 Doğal Gaz</button>
-                <button type="button" class="chip-btn" data-cat="air_n2">💨 Hava & Azot</button>
-                <button type="button" class="chip-btn" data-cat="h2">⚡ Hidrojen</button>
-                <button type="button" class="chip-btn" data-cat="co2_spec">🏭 CO2 & LPG</button>
+                <button type="button" class="chip-btn active" data-cat="all" aria-pressed="true">Tümü</button>
+                <button type="button" class="chip-btn" data-cat="natgas" aria-pressed="false">🔥 Doğal Gaz</button>
+                <button type="button" class="chip-btn" data-cat="air_n2" aria-pressed="false">💨 Hava & Azot</button>
+                <button type="button" class="chip-btn" data-cat="h2" aria-pressed="false">⚡ Hidrojen</button>
+                <button type="button" class="chip-btn" data-cat="co2_spec" aria-pressed="false">🏭 CO2 & LPG</button>
               </div>
               <div class="preset-search-box">
                 <input type="text" id="gas-preset-filter" aria-label="Gaz preset filtrele" placeholder="🔍 Gaz filtrele (örn. metan, argon, hava)..." class="filter-input">
@@ -337,7 +337,7 @@
             </div>
 
             <div class="gas-props" id="gas-properties" role="status" aria-live="polite" aria-atomic="false">Gaz özellikleri seçim sonrası hesaplanır.</div>
-            <div class="phase-alert-banner" id="gas-phase-alert" hidden>
+            <div class="phase-alert-banner" id="gas-phase-alert" role="alert" hidden>
               <div class="phase-alert-icon">❄️</div>
               <div class="phase-alert-body">
                 <div class="phase-alert-title" id="gas-phase-alert-title">Faz Değişimi: Gaz Sıvılaştı (LNG)</div>
@@ -421,7 +421,7 @@
                 <span>Çıkış basıncı P2</span>
                 <input id="steam-p2" type="number" step="any" value="8" placeholder="P2...">
               </label>
-              <span class="field-validation-msg" id="steam-p2-warning" hidden></span>
+              <span class="field-validation-msg" id="steam-p2-warning" role="alert" hidden></span>
             </div>
           </div>
 
@@ -437,7 +437,7 @@
             <div class="steam-status-card">
               <p class="hint">Buhar yoğunluğu, viskozitesi ve izentropik katsayısı (k) girilen P₁ basıncı ve T₁ sıcaklığına göre resmi IAPWS-IF97 buhar tabloları üzerinden otomatik olarak hesaplanır (Kızgın buhar veya Doygun buhar fazı).</p>
             </div>
-            <div class="phase-alert-banner" id="steam-phase-alert" hidden>
+            <div class="phase-alert-banner" id="steam-phase-alert" role="alert" hidden>
               <div class="phase-alert-icon">💧</div>
               <div class="phase-alert-body">
                 <div class="phase-alert-title" id="steam-phase-alert-title">Faz Uyarısı: Su Yoğuşmuş Sıvı Fazında</div>
@@ -537,7 +537,7 @@
           <p class="result-verdict" id="result-verdict"></p>
           <div class="metrics" id="metrics"></div>
           <div class="controllability-band-wrap" id="controllability-band-wrap">
-            <div class="controllability-band">
+            <div class="controllability-band" role="meter" aria-label="Vana kontrol açıklığı aralığı" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
               <div class="band-zone zone-low" title="Aşınma & Avlanma Riski (%0-%20)"></div>
               <div class="band-zone zone-ok" title="İdeal Kontrol Aralığı (%20-%80)"></div>
               <div class="band-zone zone-warn" title="Kapasite Sınırı (%80-%90)"></div>
@@ -612,7 +612,7 @@
                 <span class="diag-badge" id="cavit-badge">Kavitasyon</span>
                 <h4>Kavitasyon & Flashing</h4>
               </div>
-              <div class="meter-bar"><div class="meter-fill" id="cavit-fill"></div></div>
+              <div class="meter-bar" role="meter" aria-label="Kavitasyon şiddeti" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="meter-fill" id="cavit-fill"></div></div>
               <p class="diag-desc" id="cavit-desc"></p>
             </div>
 
@@ -622,7 +622,7 @@
                 <span class="diag-badge" id="noise-badge">Gürültü Seviyesi</span>
                 <h4>Akustik Güç & Titreşim (AIV)</h4>
               </div>
-              <div class="meter-bar"><div class="meter-fill" id="noise-fill"></div></div>
+              <div class="meter-bar" role="meter" aria-label="Gürültü seviyesi" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="meter-fill" id="noise-fill"></div></div>
               <p class="diag-desc" id="noise-desc"></p>
             </div>
 
@@ -632,7 +632,7 @@
                 <span class="diag-badge" id="velocity-badge">Boru Hızı</span>
                 <h4>Akış Hızı & API 14E Limiti</h4>
               </div>
-              <div class="meter-bar"><div class="meter-fill" id="velocity-fill"></div></div>
+              <div class="meter-bar" role="meter" aria-label="Boru hızı oranı" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="meter-fill" id="velocity-fill"></div></div>
               <p class="diag-desc" id="velocity-desc"></p>
             </div>
 
@@ -763,6 +763,7 @@
       <div class="modal-body" id="modal-report-content"></div>
       <div class="modal-foot">
         <button class="secondary" type="button" id="btn-copy-report">Kopyala</button>
+        <button class="secondary" type="button" id="btn-download-report-html" hidden>HTML İndir</button>
         <button class="primary" type="button" id="btn-download-report">Dosya Olarak İndir</button>
       </div>
     </div>
@@ -792,7 +793,7 @@
         </div>
         <div class="conv-result-box mt-2">
           <span>Sonuç:</span>
-          <b id="conv-result">—</b>
+          <b id="conv-result" aria-live="polite">—</b>
         </div>
       </div>
     </div>

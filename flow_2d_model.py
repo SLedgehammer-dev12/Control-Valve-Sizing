@@ -58,6 +58,8 @@ class Flow2DGeometry:
     plug: list[list[float]]
     centerline: list[list[float]]
     valve_type: str = "globe"
+    x_flange_in_mm: float = 0.0
+    x_flange_out_mm: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -119,9 +121,27 @@ def simulate_flow_2d(
     c_sound = max(100.0, float(sonic_velocity_m_s))
     mu = max(1e-6, float(viscosity_pa_s))
 
-    vtype = str(valve_type).lower().strip()
-    if vtype not in ("globe", "butterfly", "ball", "angle_cage"):
-        vtype = "globe"
+    vtype_raw = str(valve_type).lower().strip()
+    valve_aliases = {
+        "globe": "globe",
+        "butterfly": "butterfly",
+        "wafer": "butterfly",
+        "lug": "butterfly",
+        "high_performance_butterfly": "butterfly",
+        "ball": "ball",
+        "vport": "ball",
+        "v_ball": "ball",
+        "v-ball": "ball",
+        "eccentric": "ball",
+        "segment_ball": "ball",
+        "segmented_ball": "ball",
+        "angle_cage": "angle_cage",
+        "angle": "angle_cage",
+        "cage": "angle_cage",
+        "anti_cavitation": "angle_cage",
+        "anti-cavitation": "angle_cage",
+    }
+    vtype = valve_aliases.get(vtype_raw, "globe")
 
     # Adjust default recovery factor FL per valve trim intrinsic hydraulics
     fl_val = max(0.50, min(0.98, float(fl)))
@@ -155,47 +175,67 @@ def simulate_flow_2d(
 
     dp = max(0.001, p1 - p2)
     fl_sq = fl_val * fl_val
+    is_compressible = str(fluid_type).lower().strip() in ("gas", "steam")
     p_vc = p1 - (dp / fl_sq)
-    if is_choked or p_vc <= pv:
+    if is_compressible:
+        p_floor = max(0.005, p1 * 0.25)
+        p_vc = max(p_floor, min(p_vc, p1 * 0.528)) if is_choked else max(p_floor, p_vc)
+    elif is_choked or p_vc <= pv:
         p_vc = max(0.005, pv * 0.95)
 
-    is_cav = (p_vc <= pv) and (fluid_type == "liquid")
-    is_flash = (p2 <= pv) and (fluid_type == "liquid")
+    is_cav = (p_vc <= pv) and (not is_compressible)
+    is_flash = (p2 <= pv) and (not is_compressible)
 
     q_m3_s = q_m3_h / 3600.0
     a1_m2 = math.pi * ((d1 / 2000.0) ** 2)
     a2_m2 = math.pi * ((d2 / 2000.0) ** 2)
     v1 = q_m3_s / a1_m2
-    v2 = q_m3_s / a2_m2
+    if is_compressible:
+        p_ratio_out = p1 / max(0.05 * p1, p2)
+        p_ratio_vc = p1 / max(0.05 * p1, p_vc)
+        v2 = (q_m3_s / a2_m2) * p_ratio_out
+        rho_eff = max(0.05, rho * 0.5 * (1.0 + p_vc / p1))
+    else:
+        p_ratio_vc = 1.0
+        v2 = q_m3_s / a2_m2
+        rho_eff = rho
 
-    cc = max(0.62, min(0.95, 1.0 - math.sqrt(max(0.0, 1.0 - fl_sq))))
+    cc = max(0.61, min(0.95, 0.55 + 0.40 * fl_val))
     plug_lift_ratio = op / 100.0
-    h_gap = r_seat * 0.65 * plug_lift_ratio
     throat_area_m2 = math.pi * ((r_seat / 1000.0) ** 2) * (0.15 + 0.85 * plug_lift_ratio)
     v_throat = q_m3_s / max(1e-7, throat_area_m2)
 
     dp_vc_pa = max(0.0, (p1 - p_vc) * 1e5)
-    v_vc = math.sqrt(v1 * v1 + 2.0 * dp_vc_pa / rho)
-    v_vc = max(v_throat * (1.0 / cc), v_vc)
+    v_vc = math.sqrt(v1 * v1 + 2.0 * dp_vc_pa / rho_eff)
+    v_vc = max(v_throat * (1.0 / cc) * p_ratio_vc, v_vc)
+    if is_compressible:
+        v_vc = min(c_sound * (1.25 if is_choked else 0.98), v_vc)
 
     re_inlet = (rho * v1 * (d1 / 1000.0)) / mu
 
     geom = _build_geometry(
         x_in, x_red_start, x_flange_in, x_seat, x_vc, x_flange_out, x_exp_end, x_out,
-        r1, r2, r_dn, r_seat, h_gap, dn, op, vtype
+        r1, r2, r_dn, r_seat, dn, op, vtype
     )
 
     grid = _compute_grid(
         nx, ny, x_in, x_red_start, x_flange_in, x_vc, x_flange_out, x_exp_end, x_out,
-        r1, r2, r_dn, r_seat, h_gap, dn, op,
+        r1, r2, r_dn, r_seat, dn, op,
         v1, v_vc, v2, p1, p2, p_vc, pv, rho, c_sound, is_cav, vtype,
     )
 
     max_m = 0.0
-    for row in grid.mach:
-        for m_val in row:
+    min_p = p_vc
+    found_fluid = False
+    for j_idx, row in enumerate(grid.mach):
+        for i_idx, m_val in enumerate(row):
             if m_val > max_m:
                 max_m = m_val
+            if grid.cell_type[j_idx][i_idx] != 0:
+                p_cell = grid.p[j_idx][i_idx]
+                if not found_fluid or p_cell < min_p:
+                    min_p = p_cell
+                    found_fluid = True
 
     summary = Flow2DSummary(
         inlet_velocity_m_s=round(v1, 2),
@@ -205,7 +245,7 @@ def simulate_flow_2d(
         p1_bar=round(p1, 3),
         p2_bar=round(p2, 3),
         p_vc_bar=round(p_vc, 3),
-        min_pressure_bar=round(p_vc, 3),
+        min_pressure_bar=round(min_p, 3),
         max_mach=round(max_m, 2),
         is_cavitating=is_cav,
         is_flashing=is_flash,
@@ -238,7 +278,6 @@ def _build_geometry(
     r2: float,
     r_dn: float,
     r_seat: float,
-    h_gap: float,
     dn: float,
     op: float,
     vtype: str = "globe",
@@ -298,9 +337,8 @@ def _build_geometry(
         seat_bottom = [[-bw * 0.9, -r_dn], [-bw * 0.9, -r_seat], [bw * 0.9, -r_seat], [bw * 0.9, -r_dn]]
 
     elif vtype == "angle_cage":
-        # Perforated anti-cavitation cage sleeve with moving throttling plug
         cw = dn * 0.30
-        plug_tip_y = r_seat - h_gap * 0.92
+        plug_tip_y = min(r_dn * 1.02, -r_seat * 0.80 + (1.75 * r_seat) * (op / 100.0))
         plug = [
             [round(-cw * 0.45, 1), round(r_dn * 1.05, 1)],
             [round(-cw * 0.4, 1), round(plug_tip_y, 1)],
@@ -312,15 +350,15 @@ def _build_geometry(
         seat_bottom = [[-cw, -r_dn], [-cw, -r_seat], [cw, -r_seat], [cw, -r_dn]]
 
     else:
-        # Globe valve: vertical plug into seat ring
-        plug_tip_y = r_seat - h_gap
-        plug_width = dn * 0.35
         plug_top_y = r_dn * 1.08
+        plug_tip_y = min(plug_top_y * 0.96, -r_seat * 0.80 + (1.75 * r_seat) * (op / 100.0))
+        plug_shoulder_y = min(plug_top_y, plug_tip_y + r_seat * 0.18)
+        plug_width = dn * 0.35
         plug = [
             [round(x_seat - plug_width * 0.4, 1), round(plug_top_y, 1)],
-            [round(x_seat - plug_width * 0.3, 1), round(plug_tip_y + h_gap * 0.3, 1)],
+            [round(x_seat - plug_width * 0.3, 1), round(plug_shoulder_y, 1)],
             [round(x_seat, 1), round(plug_tip_y, 1)],
-            [round(x_seat + plug_width * 0.3, 1), round(plug_tip_y + h_gap * 0.3, 1)],
+            [round(x_seat + plug_width * 0.3, 1), round(plug_shoulder_y, 1)],
             [round(x_seat + plug_width * 0.4, 1), round(plug_top_y, 1)],
         ]
         seat_top = [
@@ -354,6 +392,8 @@ def _build_geometry(
         plug=plug,
         centerline=centerline,
         valve_type=vtype,
+        x_flange_in_mm=round(x_flange_in, 1),
+        x_flange_out_mm=round(x_flange_out, 1),
     )
 
 
@@ -371,7 +411,6 @@ def _compute_grid(
     r2: float,
     r_dn: float,
     r_seat: float,
-    h_gap: float,
     dn: float,
     op: float,
     v1: float,
@@ -398,7 +437,7 @@ def _compute_grid(
     mach_field: list[list[float]] = []
     cell_field: list[list[int]] = []
 
-    plug_tip_y = r_seat - h_gap
+    plug_tip_y = -r_seat * 0.80 + (1.75 * r_seat) * (op / 100.0)
 
     # Butterfly parameters
     theta_rad = (15.0 + (op / 100.0) * 70.0) * math.pi / 180.0
@@ -575,9 +614,8 @@ def _point_physics(
     t_flange_out = math.exp(-((x_flange_out - x_vc) ** 2) / (2.0 * sigma_vc * sigma_vc))
 
     if x < x_flange_in:
-        # Upstream inlet pipe & reducer transition into valve
         prof = max(0.0, 1.0 - (r_rel ** 4))
-        u_axial = v_bulk * 1.15 * prof
+        u_axial = v_bulk * 1.25 * prof
 
         # Inward contraction streamline slope during reducer
         if x > x_red_start and abs(r1 - r_dn) > 0.5:
@@ -646,7 +684,7 @@ def _point_physics(
 
         if vtype == "butterfly":
             # Twin wake recirculation vortices behind disk decaying into pipe
-            u_fwd = u_jet * max(0.0, 1.0 - (r_rel ** 2))
+            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
             v_fwd = v_exp
 
             w_x = math.sin(math.pi * min(1.0, x_norm / 0.70)) if x_norm < 0.70 else 0.0
@@ -663,8 +701,9 @@ def _point_physics(
             c_type = 2 if w_e > 0.30 else 1
 
         elif vtype == "ball":
-            # Upper dead space recirculation eddy behind ball segment
-            u_fwd = u_jet * max(0.0, 1.0 - ((y + 0.35 * r_seat) / (0.65 * r_seat)) ** 2)
+            y_shift = 0.35 * r_seat * (1.0 - s_recov)
+            half_w = 0.65 * r_seat * (1.0 - s_recov) + max(0.1, r_pipe) * s_recov
+            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - ((y + y_shift) / max(0.1, half_w)) ** 2)
             v_fwd = v_exp
 
             w_x = math.sin(math.pi * min(1.0, x_norm / 0.75)) if x_norm < 0.75 else 0.0
@@ -682,14 +721,14 @@ def _point_physics(
 
         elif vtype == "angle_cage":
             # Distributed micro-jet mixing
-            u_axial = u_jet * max(0.0, 1.0 - (r_rel ** 2))
+            u_axial = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
             v_rad = v_exp
             p_local = p_fwd
             c_type = 1
 
         else:
             # Globe valve: eddy behind the plug
-            u_fwd = u_jet * max(0.0, 1.0 - (r_rel ** 2))
+            u_fwd = u_jet * 1.35 * max(0.0, 1.0 - (r_rel ** 2))
             v_fwd = v_exp
 
             w_x = math.sin(math.pi * min(1.0, x_norm / 0.70)) if x_norm < 0.70 else 0.0

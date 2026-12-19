@@ -34,7 +34,9 @@ def recommend_packing_system(
 ) -> PackingGuidance:
     """Recommend control valve packing system based on temperature, media toxicity, and fugitive emission standards."""
     fluid_lower = fluid_name.lower().strip()
-    is_sour = is_sour_gas or any(k in fluid_lower for k in ("h2s", "sour", "acid", "kükürt", "kukurt"))
+    is_sour = is_sour_gas or any(
+        k in fluid_lower for k in ("h2s", "sour", "acid gas", "asit gaz", "ekşi gaz", "eksi gaz", "kükürt", "kukurt")
+    )
     toxic_keywords = (
         "chlorine", "klor", "benzene", "benzen", "phosgene", "fosgen",
         "ammonia", "amonyak", "carbon monoxide", "karbonmonoksit", "karbon monoksit",

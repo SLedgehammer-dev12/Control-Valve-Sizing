@@ -665,6 +665,8 @@ def size_liquid_valve(
             "dp_choked_bar": dp_max_bar,
             "dp_choked_valve_only_bar": dp_max_valve_only_bar,
             "outlet_margin_to_vapor_bar": data.outlet_pressure_bar_a - pv,
+            "vapor_pressure_bar_a": pv,
+            "critical_pressure_bar_a": pc,
             "ff": ff,
             "flow_regime": regime,
             "cavitation_index": sigma,
@@ -781,6 +783,8 @@ def size_liquid_valve(
         "DeltaP_effective_bar": effective_dp_bar,
         "FLP": flp,
         "FL_valve_only": fl,
+        "Pv_bar": pv,
+        "Pc_bar": pc,
         "Fd": fd,
         "Fp": fp,
         "FR": fr,
@@ -937,7 +941,11 @@ def size_gas_valve(
     mu = _require_positive("Viskozite", data.viscosity_pa_s)
     z = _require_positive("Sikistirilabilirlik", data.z)
     fl = _require_positive("FL", data.fl)
+    if fl > 1.0:
+        raise ValueError("FL 0 ile 1 arasinda olmalidir.")
     fd = _require_positive("Fd", data.fd)
+    if fd > 1.0:
+        raise ValueError("Fd 0 ile 1 arasinda olmalidir.")
     xt = _require_positive("xT", data.xt)
     if xt > 1.0:
         raise ValueError("xT 0 ile 1 arasinda olmalidir.")
@@ -1033,8 +1041,8 @@ def size_gas_valve(
         fl=fl, fd=fd, fp=fp,
     )
 
-    c_out = speed_of_sound_m_s(k, t_k, mw, z=z)
     z_out = 1.0 + (z - 1.0) * (data.outlet_pressure_bar_a / data.inlet_pressure_bar_a)
+    c_out = speed_of_sound_m_s(k, t_k, mw, z=max(z_out, 0.1))
     q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a) * (max(z_out, 0.1) / max(z, 0.1))
     v_out = pipe_velocity_m_s(q_out_m3h / 3600.0, data.pipe_outlet_diameter_mm or valve.dn_mm)
     mach_out = v_out / c_out if c_out > 0 else 0.0
@@ -1230,6 +1238,7 @@ def size_steam_valve(
             mw = 18.015
             logger.warning("CoolProp steam properties unavailable; ideal gas fallback used (inaccurate above 30 bar(a)).")
 
+    t_eff_k = (t_sat + 273.15) if (use_sat_vapor and coolprop_ok) else t_k
     density_normal = (NORMAL_P_BAR * 1e5 * mw * 1e-3) / (8.314462618 * NORMAL_T_K)
     flow_nm3h = flow_kg_h / density_normal if density_normal > 0 else 0.0
     q_actual_m3h = flow_kg_h / density if density > 0 else 0.0
@@ -1239,14 +1248,14 @@ def size_steam_valve(
     fk = k / AIR_K
     x_choked = fk * xt
     gas_specific_gravity = mw / AIR_MW
-    t_r = t_k * CELSIUS_TO_RANKINE
+    t_r = t_eff_k * CELSIUS_TO_RANKINE
 
     valve_series = valve_series or DEFAULT_VALVE_SERIES
 
     def _eval(d1: float, d2: float, d: float) -> dict[str, Any]:
         try:
             res = cast(dict[str, Any], size_control_valve_g(
-                T=t_k, MW=mw, mu=mu, gamma=k, Z=z,
+                T=t_eff_k, MW=mw, mu=mu, gamma=k, Z=z,
                 P1=data.inlet_pressure_bar_a * 1e5,
                 P2=data.outlet_pressure_bar_a * 1e5,
                 Q=flow_nm3h / 3600.0,
@@ -1254,7 +1263,7 @@ def size_steam_valve(
             ))
         except (ValueError, ZeroDivisionError):
             res = cast(dict[str, Any], size_control_valve_g(
-                T=t_k, MW=mw, mu=mu, gamma=k, Z=z,
+                T=t_eff_k, MW=mw, mu=mu, gamma=k, Z=z,
                 P1=data.inlet_pressure_bar_a * 1e5,
                 P2=data.outlet_pressure_bar_a * 1e5,
                 Q=flow_nm3h / 3600.0,
@@ -1332,8 +1341,8 @@ def size_steam_valve(
             "(~%85) uzerinde; daha buyuk vana degerlendirilmelidir."
         )
 
-    c_out = speed_of_sound_m_s(k, t_k, mw, z=z)
     z_out = 1.0 + (z - 1.0) * (data.outlet_pressure_bar_a / data.inlet_pressure_bar_a)
+    c_out = speed_of_sound_m_s(k, t_eff_k, mw, z=max(z_out, 0.1))
     q_out_m3h = q_actual_m3h * (data.inlet_pressure_bar_a / data.outlet_pressure_bar_a) * (max(z_out, 0.1) / max(z, 0.1))
     v_out = pipe_velocity_m_s(q_out_m3h / 3600.0, data.pipe_outlet_diameter_mm or valve.dn_mm)
     mach_out = v_out / c_out if c_out > 0 else 0.0
@@ -1352,7 +1361,7 @@ def size_steam_valve(
 
     noise_db = _predict_valve_noise(
         "steam", flow_kg_h / 3600.0, data.inlet_pressure_bar_a, data.outlet_pressure_bar_a,
-        t_k, density, k, mw, required_kv,
+        t_eff_k, density, k, mw, required_kv,
         valve.dn_mm / 1000.0, (data.pipe_outlet_diameter_mm or valve.dn_mm) / 1000.0,
         fl=fl, fd=fd, fp=fp_val,
     )

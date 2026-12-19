@@ -722,7 +722,11 @@ def evaluate_gas_phase_state(
     t_bubble = sat_info.get("t_bubble_c")
     t_dew = sat_info.get("t_dew_c")
 
-    if t_bubble is not None and temperature_c <= t_bubble + 0.1:
+    is_sc = bool(sat_info.get("is_supercritical"))
+    if is_sc and (t_bubble is not None and temperature_c >= t_bubble) and phase in ("gas", "supercritical", "supercritical_gas"):
+        is_condensed = False
+        is_two_phase = False
+    elif t_bubble is not None and temperature_c <= t_bubble + (0.0 if is_sc else 0.1):
         is_condensed = True
         is_two_phase = False
     elif t_dew is not None and t_bubble is not None and t_bubble < temperature_c < t_dew:
@@ -1113,6 +1117,7 @@ def _evaluate_liquid_preset_cached(name: str, p_rounded: float, t_rounded: float
         phase = _phase_name(int(CP.PropsSI("PHASE", "P", p_rounded * 1e5, "T", t_rounded + 273.15, fluid)))
         if phase not in {"liquid", "supercritical_liquid", "supercritical"}:
             result["warning"] = "Seçilen P/T'de akışkan sıvı fazında değil; preset sabit değerleri kullanıldı."
+            result["detected_phase"] = phase
             return tuple(result.items())
         if phase == "supercritical":
             result["warning"] = "Akışkan süperkritik bölgede (P > Pc, T > Tc); CoolProp süperkritik özellikleri kullanıldı."
@@ -1133,7 +1138,9 @@ def evaluate_liquid_preset(name: str, pressure_bar_a: float, temperature_c: floa
     """Return preset properties, corrected with CoolProp when P/T are in the liquid phase."""
     res = dict(_evaluate_liquid_preset_cached(name, round(pressure_bar_a, 4), round(temperature_c, 3)))
     pv = float(res.get("vapor_pressure_bar_a", 0.0) or 0.0)
-    res["phase_diagnostic"] = evaluate_liquid_phase_state(pressure_bar_a, pv, temperature_c)
+    detected_phase = res.pop("detected_phase", None)
+    pv_diag = max(pv, pressure_bar_a + 0.01) if detected_phase in {"gas", "supercritical_gas", "two_phase"} else pv
+    res["phase_diagnostic"] = evaluate_liquid_phase_state(pressure_bar_a, pv_diag, temperature_c)
     return res
 
 
@@ -1313,7 +1320,8 @@ def _wilson_k_values(components: list[str], pressure_pa: float, temperature_k: f
             tc = get_chemical_property(comp, "tc_k") or 200.0
             pc = get_chemical_property(comp, "pc_pa") or 45e5
             omega = 0.1
-        k_val = (pc / pressure_pa) * math.exp(5.373 * (1.0 + omega) * (1.0 - tc / temperature_k))
+        t_safe = max(float(temperature_k), 1.0)
+        k_val = (pc / pressure_pa) * math.exp(5.373 * (1.0 + omega) * (1.0 - tc / t_safe))
         ks.append(max(k_val, 1e-12))
     return ks
 
@@ -1440,11 +1448,12 @@ def flash_multicomponent_mixture(
         rho_v = (p_pa * (mw_v or mw_feed)) / (8314.0 * t_k)
 
     if rho_l is None:
-        rho_l_weighted = sum(
-            x * HYDROCARBON_CRITICAL_CONSTANTS.get(c, {}).get("rho_l_std", 500.0)
-            for x, c in zip(xs, comps, strict=False)
+        total_l_mass = sum(x * mw for x, mw in zip(xs, mws, strict=False)) or 1.0
+        inv_rho = sum(
+            ((x * mw) / total_l_mass) / max(HYDROCARBON_CRITICAL_CONSTANTS.get(c, {}).get("rho_l_std", 500.0), 50.0)
+            for x, mw, c in zip(xs, mws, comps, strict=False)
         )
-        rho_l = max(50.0, rho_l_weighted)
+        rho_l = max(50.0, 1.0 / inv_rho if inv_rho > 0 else 500.0)
 
     if phase == "liquid":
         rho_tp = float(rho_l)

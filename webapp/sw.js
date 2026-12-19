@@ -1,4 +1,4 @@
-const CACHE_NAME = "cvs-static-v7";
+const CACHE_NAME = "cvs-static-v8";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -30,10 +30,25 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) {
+    return;
+  }
   const isVendor = url.pathname.startsWith("/vendor/");
   if (isVendor) {
     event.respondWith(
-      caches.match(event.request).then((cached) => cached || fetch(event.request))
+      caches.match(event.request).then(
+        (cached) =>
+          cached ||
+          fetch(event.request)
+            .then((response) => {
+              if (response.ok) {
+                const clone = response.clone();
+                caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+              }
+              return response;
+            })
+            .catch(() => new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } }))
+      )
     );
     return;
   }
@@ -46,6 +61,10 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() =>
+        caches
+          .match(event.request)
+          .then((cached) => cached || new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } }))
+      )
   );
 });

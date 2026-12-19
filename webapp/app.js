@@ -206,6 +206,15 @@ function markResultsStale(stale) {
   $("result-stale").hidden = !stale;
 }
 
+const abortChannels = new Map();
+function resetAbortChannel(name) {
+  const prev = abortChannels.get(name);
+  if (prev) prev.abort();
+  const next = new AbortController();
+  abortChannels.set(name, next);
+  return next.signal;
+}
+
 async function fetchJson(url, options) {
   const controller = new AbortController();
   const externalSignal = options?.signal;
@@ -219,7 +228,7 @@ async function fetchJson(url, options) {
   }
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetch(url, { cache: "no-cache", ...(options || {}), signal: controller.signal });
+    const response = await fetch(url, { ...(options || {}), signal: controller.signal });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       let detail = `HTTP ${response.status}`;
@@ -300,18 +309,14 @@ function updateVendorInfo() {
 }
 
 const LARGE_DN_FALLBACK = [
-  { dn_mm: 250, inch: '10"', cv_rated: 1020 },
-  { dn_mm: 300, inch: '12"', cv_rated: 1480 },
-  { dn_mm: 350, inch: '14"', cv_rated: 1950 },
-  { dn_mm: 400, inch: '16"', cv_rated: 2550 },
-  { dn_mm: 450, inch: '18"', cv_rated: 3200 },
-  { dn_mm: 500, inch: '20"', cv_rated: 3950 },
-  { dn_mm: 600, inch: '24"', cv_rated: 5700 },
-  { dn_mm: 700, inch: '28"', cv_rated: 7800 },
-  { dn_mm: 750, inch: '30"', cv_rated: 8900 },
-  { dn_mm: 800, inch: '32"', cv_rated: 10200 },
-  { dn_mm: 900, inch: '36"', cv_rated: 13000 },
-  { dn_mm: 1000, inch: '40"', cv_rated: 16200 },
+  { dn_mm: 250, inch: '10"', cv_rated: 950 },
+  { dn_mm: 300, inch: '12"', cv_rated: 1400 },
+  { dn_mm: 400, inch: '16"', cv_rated: 2400 },
+  { dn_mm: 500, inch: '20"', cv_rated: 3800 },
+  { dn_mm: 600, inch: '24"', cv_rated: 5500 },
+  { dn_mm: 750, inch: '30"', cv_rated: 8600 },
+  { dn_mm: 900, inch: '36"', cv_rated: 12500 },
+  { dn_mm: 1000, inch: '40"', cv_rated: 15500 },
 ];
 
 function updateVendorSizes() {
@@ -325,7 +330,7 @@ function updateVendorSizes() {
   autoOpt.textContent = "Otomatik (Önerilen)";
   select.appendChild(autoOpt);
 
-  const sizes = vendor && Array.isArray(vendor.sizes) ? [...vendor.sizes] : [];
+  const sizes = vendor && Array.isArray(vendor.sizes) && vendor.sizes.length ? [...vendor.sizes] : [...LARGE_DN_FALLBACK];
 
   for (const size of sizes) {
     const opt = document.createElement("option");
@@ -372,8 +377,9 @@ async function applyLiquidPreset() {
       pressure_unit: $("liquid-pressure-unit").value,
       temperature_value: temperatureValue,
       temperature_unit: $("liquid-temperature-unit").value,
-    });
+    }, resetAbortChannel("liquidPreset"));
   } catch (error) {
+    if (error?.name === "AbortError") return;
     if (request !== state.liquidPresetRequest || !state.liquidPresetAuto) return;
     $("liquid-preset-note").textContent = `Preset özellikleri alınamadı: ${error.message}`;
     return;
@@ -597,18 +603,20 @@ function switchToService(targetService, options = {}) {
     updateUnitLabels(targetService);
   }
   if (targetService === "liquid") {
+    if (options.p1 != null) $("liquid-p1").value = formatInput(options.p1);
+    if (options.p2 != null) $("liquid-p2").value = formatInput(options.p2);
+    if (options.temperature != null) $("liquid-temperature").value = formatInput(options.temperature);
+    const hasExplicitProps = options.density != null || options.viscosity != null;
     if (options.preset) {
       const presetSelect = $("liquid-preset");
       if (presetSelect) {
         presetSelect.value = options.preset;
-        presetSelect.dispatchEvent(new Event("change"));
+        if (!hasExplicitProps) presetSelect.dispatchEvent(new Event("change"));
       }
     }
-    if (options.p1 != null) $("liquid-p1").value = formatInput(options.p1);
-    if (options.p2 != null) $("liquid-p2").value = formatInput(options.p2);
-    if (options.temperature != null) $("liquid-temperature").value = formatInput(options.temperature);
     if (options.density != null) $("liquid-density").value = formatInput(options.density);
     if (options.viscosity != null) $("liquid-viscosity").value = formatInput(options.viscosity);
+    if (hasExplicitProps) state.liquidPresetAuto = false;
     showToast(`${options.preset || "Sıvı"} proses koşulları aktarıldı.`);
   } else if (targetService === "steam") {
     if (options.p1 != null) $("steam-p1").value = formatInput(options.p1);
@@ -716,7 +724,7 @@ async function updateGasProperties() {
         temperature_unit: $("gas-temperature-unit").value,
       };
       if (composition) Object.assign(payload, { composition: composition.components, composition_basis: composition.basis });
-      const data = await postJson("/api/gas-properties", payload);
+      const data = await postJson("/api/gas-properties", payload, resetAbortChannel("gasProps"));
       if (request !== state.gasRequest) return;
       state.gasProps = data;
       box.replaceChildren();
@@ -795,7 +803,7 @@ async function updateGasProperties() {
         }
       }
     } catch (error) {
-      if (request !== state.gasRequest) return;
+      if (error?.name === "AbortError" || request !== state.gasRequest) return;
       state.gasProps = null;
       box.textContent = `Gaz özellikleri alınamadı: ${error.message}`;
       const alertEl = $("gas-phase-alert");
@@ -849,6 +857,7 @@ function servicePayload(service) {
       critical_pressure_value: numberValue("liquid-pc"),
       critical_pressure_unit: "bar_a",
       viscosity_pa_s: numberValue("liquid-viscosity"),
+      fluid_name: $("liquid-preset")?.value || "Water",
     });
   } else if (service === "gas") {
     Object.assign(payload, {
@@ -898,12 +907,9 @@ async function calculate(silent = false) {
     state.pendingRecalc = true;
     return;
   }
-  if (state.busy) {
-    state.pendingRecalc = true;
-    return;
-  }
   clearError();
   clearTimeout(state.recalcTimer);
+  const myToken = (state.calcToken = (state.calcToken || 0) + 1);
   state.busy = true;
   state.pendingRecalc = false;
   const service = state.service;
@@ -914,7 +920,8 @@ async function calculate(silent = false) {
   if (!silent) $("calc-status").textContent = "Hesaplanıyor…";
   else if (state.hasCalculated) $("calc-status").textContent = "Güncelleniyor…";
   try {
-    const data = await postJson(`/api/size/${service}`, servicePayload(service));
+    const data = await postJson(`/api/size/${service}`, servicePayload(service), resetAbortChannel("calculate"));
+    if (state.calcToken !== myToken) return;
     if (state.service !== service || state.revision !== revision || state.unitBusy) {
       state.pendingRecalc = true;
       return;
@@ -924,22 +931,25 @@ async function calculate(silent = false) {
     $("calc-status").textContent = "Güncel";
     if (!silent) $("results").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
+    if (error?.name === "AbortError" || state.calcToken !== myToken) return;
     if (state.service === service && state.revision === revision) {
       $("calc-status").textContent = "Hata";
       showError(error.message, !silent);
     }
   } finally {
-    state.busy = false;
-    $("calculate").disabled = false;
-    $("sizing-form").setAttribute("aria-busy", "false");
-    $("results").setAttribute("aria-busy", "false");
-    const status = $("calc-status");
-    if (status.textContent === "Hesaplanıyor…" || status.textContent === "Güncelleniyor…") {
-      status.textContent = state.hasCalculated ? "Güncel" : "";
-    }
-    if (state.pendingRecalc && !state.unitBusy) {
-      state.pendingRecalc = false;
-      setTimeout(() => calculate(true), 0);
+    if (state.calcToken === myToken) {
+      state.busy = false;
+      $("calculate").disabled = false;
+      $("sizing-form").setAttribute("aria-busy", "false");
+      $("results").setAttribute("aria-busy", "false");
+      const status = $("calc-status");
+      if (status.textContent === "Hesaplanıyor…" || status.textContent === "Güncelleniyor…") {
+        status.textContent = state.hasCalculated ? "Güncel" : "";
+      }
+      if (state.pendingRecalc && !state.unitBusy) {
+        state.pendingRecalc = false;
+        setTimeout(() => calculate(true), 0);
+      }
     }
   }
 }
@@ -1667,7 +1677,7 @@ function renderDiagnostics(data) {
   }
 
   const splitCard = $("diag-split-range");
-  const turndown = Number(data.turndown_ratio || (data.cv_ratio ? 1 / data.cv_ratio : 1));
+  const turndown = Number(data.turndown_ratio || 0);
   const needsSplit = Boolean(data.split_range || data.split_range_recommendation || turndown > 50);
   if (needsSplit && splitCard) {
     splitCard.hidden = false;
@@ -1692,13 +1702,19 @@ function renderDiagnostics(data) {
     splitCard.hidden = true;
   }
 
+  const setMeterVal = (fillEl, pct) => {
+    const clamped = Math.round(Math.max(0, Math.min(100, pct)));
+    fillEl?.parentElement?.setAttribute("aria-valuenow", String(clamped));
+  };
+
   const cavitCard = $("diag-cavitation");
   const cavitFill = $("cavit-fill");
   const cavitBadge = $("cavit-badge");
   const cavitDesc = $("cavit-desc");
   const isLiquidSvc = (data.service || state.service) === "liquid";
   if (cavitCard) cavitCard.hidden = !isLiquidSvc;
-  const sigma = Number(data.cavitation_index ?? data.two_phase_analysis?.sigma ?? data.sigma ?? 2.5);
+  const sigmaRaw = data.cavitation_index ?? data.two_phase_analysis?.sigma ?? data.sigma;
+  const sigma = sigmaRaw != null ? Number(sigmaRaw) : null;
   const isFlashing = Boolean(
     data.is_flashing
     || data.flashing_flag
@@ -1710,56 +1726,75 @@ function renderDiagnostics(data) {
     if (isFlashing) {
       cavitFill.style.width = "100%";
       cavitFill.style.background = "#ef4444";
+      setMeterVal(cavitFill, 100);
       cavitBadge.textContent = "Flashing (Buharlaşma)";
       cavitBadge.className = "diag-badge bad";
       cavitDesc.textContent = "Çıkış basıncı buhar basıncının altında kalmaktadır; iki fazlı akış mevcuttur. Sertleştirilmiş Stellite trim ve genişletilmiş boru çıkışı zorunludur.";
-    } else if (data.is_choked || sigma < 1.0) {
+    } else if (data.is_choked || (sigma != null && sigma < 1.0)) {
       cavitFill.style.width = "90%";
       cavitFill.style.background = "#ef4444";
+      setMeterVal(cavitFill, 90);
       cavitBadge.textContent = "Şiddetli Kavitasyon";
       cavitBadge.className = "diag-badge bad";
-      cavitDesc.textContent = `Kavitasyon katsayısı σ = ${display(sigma, 2)} kritik seviyenin altında. Çok kademeli kavitasyon önleyici anti-cavitation trim kullanılmalıdır.`;
+      cavitDesc.textContent = `Kavitasyon katsayısı σ = ${sigma != null ? display(sigma, 2) : "—"} kritik seviyenin altında. Çok kademeli kavitasyon önleyici anti-cavitation trim kullanılmalıdır.`;
+    } else if (sigma == null) {
+      cavitFill.style.width = "0%";
+      setMeterVal(cavitFill, 0);
+      cavitBadge.textContent = "—";
+      cavitBadge.className = "diag-badge";
+      cavitDesc.textContent = "Kavitasyon katsayısı hesaplanamadı.";
     } else if (sigma < 1.8) {
       cavitFill.style.width = "60%";
       cavitFill.style.background = "#f59e0b";
+      setMeterVal(cavitFill, 60);
       cavitBadge.textContent = "Başlangıç Kavitasyonu";
       cavitBadge.className = "diag-badge warn";
       cavitDesc.textContent = `Kavitasyon katsayısı σ = ${display(sigma, 2)}. Hafif kavitasyon gürültüsü ve titreşim riski; sertleştirilmiş trim tavsiye edilir.`;
     } else {
       cavitFill.style.width = "30%";
       cavitFill.style.background = "#22c55e";
+      setMeterVal(cavitFill, 30);
       cavitBadge.textContent = "Güvenli Bölge";
       cavitBadge.className = "diag-badge ok";
       cavitDesc.textContent = `Kavitasyon indeksi σ = ${display(sigma, 2)} emniyetli bölgede. Standart vana trimi uygundur.`;
     }
   }
 
-  const noiseVal = Number(data.noise_db ?? data.predicted_noise_db ?? 74);
+  const noiseRaw = data.noise_db ?? data.predicted_noise_db;
   const noiseFill = $("noise-fill");
   const noiseBadge = $("noise-badge");
   const noiseDesc = $("noise-desc");
   if (noiseFill && noiseBadge && noiseDesc) {
-    const nWidth = Math.min(Math.max(((noiseVal - 50) / 70) * 100, 5), 100);
-    noiseFill.style.width = `${nWidth}%`;
-    if (noiseVal > 110) {
-      noiseFill.style.background = "#ef4444";
-      noiseBadge.textContent = `${display(noiseVal, 1)} dBA (AIV Riski)`;
-      noiseBadge.className = "diag-badge bad";
-      noiseDesc.textContent = "110 dBA üzeri ses gücü boru hattında Akustik İndüklenmiş Titreşim (AIV) ve yorulma riski yaratır! Whisper Trim veya difüzör gereklidir.";
-    } else if (noiseVal > 85) {
-      noiseFill.style.background = "#f59e0b";
-      noiseBadge.textContent = `${display(noiseVal, 1)} dBA (Yüksek)`;
-      noiseBadge.className = "diag-badge warn";
-      noiseDesc.textContent = "85 dBA endüstriyel iş sağlığı sınırı aşılmıştır. Akustik yalıtım ceketi veya çok delikli düşük gürültü kafesi önerilir.";
+    if (noiseRaw == null) {
+      noiseFill.style.width = "0%";
+      setMeterVal(noiseFill, 0);
+      noiseBadge.textContent = "—";
+      noiseBadge.className = "diag-badge";
+      noiseDesc.textContent = "Gürültü seviyesi hesaplanamadı.";
     } else {
-      noiseFill.style.background = "#22c55e";
-      noiseBadge.textContent = `${display(noiseVal, 1)} dBA (Normal)`;
-      noiseBadge.className = "diag-badge ok";
-      noiseDesc.textContent = "Tahmin edilen ses seviyesi 85 dBA sınırının altındadır.";
+      const noiseVal = Number(noiseRaw);
+      const nWidth = Math.min(Math.max(((noiseVal - 50) / 70) * 100, 5), 100);
+      noiseFill.style.width = `${nWidth}%`;
+      setMeterVal(noiseFill, nWidth);
+      if (noiseVal > 110) {
+        noiseFill.style.background = "#ef4444";
+        noiseBadge.textContent = `${display(noiseVal, 1)} dBA (AIV Riski)`;
+        noiseBadge.className = "diag-badge bad";
+        noiseDesc.textContent = "110 dBA üzeri ses gücü boru hattında Akustik İndüklenmiş Titreşim (AIV) ve yorulma riski yaratır! Whisper Trim veya difüzör gereklidir.";
+      } else if (noiseVal > 85) {
+        noiseFill.style.background = "#f59e0b";
+        noiseBadge.textContent = `${display(noiseVal, 1)} dBA (Yüksek)`;
+        noiseBadge.className = "diag-badge warn";
+        noiseDesc.textContent = "85 dBA endüstriyel iş sağlığı sınırı aşılmıştır. Akustik yalıtım ceketi veya çok delikli düşük gürültü kafesi önerilir.";
+      } else {
+        noiseFill.style.background = "#22c55e";
+        noiseBadge.textContent = `${display(noiseVal, 1)} dBA (Normal)`;
+        noiseBadge.className = "diag-badge ok";
+        noiseDesc.textContent = "Tahmin edilen ses seviyesi 85 dBA sınırının altındadır.";
+      }
     }
   }
 
-  const vIn = Number(data.velocity?.pipe_in_m_s ?? data.velocity?.inlet_m_s ?? data.velocity_inlet_m_s ?? 0);
   const vOut = Number(data.velocity?.pipe_out_m_s ?? data.velocity?.outlet_m_s ?? data.velocity_outlet_m_s ?? 0);
   const rhoForLimit = Number(data.density ?? data.fluid?.density_kg_m3 ?? 998);
   const vLimit = Number(data.velocity?.api_14e_limit_m_s ?? data.api_14e_limit_m_s ?? (122.0 / Math.sqrt(Math.max(rhoForLimit, 0.1))));
@@ -1767,7 +1802,9 @@ function renderDiagnostics(data) {
   const velDesc = $("velocity-desc");
   const velFill = $("velocity-fill");
   if (velBadge && velDesc && velFill) {
-    velFill.style.width = `${Math.min(Math.max((vOut / Math.max(vLimit, 0.1)) * 100, 10), 100)}%`;
+    const vPct = Math.min(Math.max((vOut / Math.max(vLimit, 0.1)) * 100, 10), 100);
+    velFill.style.width = `${vPct}%`;
+    setMeterVal(velFill, vPct);
     if (vOut > vLimit) {
       velFill.style.background = "#ef4444";
       velBadge.textContent = `Aşınma Riski (${display(vOut, 1)} m/s)`;
@@ -1791,8 +1828,17 @@ function renderDiagnostics(data) {
     ?? 0,
   );
   const failSafe = data.valve_spec?.fail_safe_recommended || data.valve_spec?.fail_safe || actSel.fail_safe || "Prosese Göre (FC/FO)";
-  if ($("actuator-badge") && $("actuator-desc")) {
-    $("actuator-badge").textContent = `${(Number.isFinite(thrustN) ? thrustN / 1000 : 0).toFixed(1)} kN`;
+  const actBadge = $("actuator-badge");
+  if (actBadge && $("actuator-desc")) {
+    actBadge.textContent = `${(Number.isFinite(thrustN) ? thrustN / 1000 : 0).toFixed(1)} kN`;
+    const marginPct = actSel.thrust_margin_pct != null ? Number(actSel.thrust_margin_pct) : null;
+    if (actSel.stroke_ok === false || (marginPct != null && marginPct < 0)) {
+      actBadge.className = "diag-badge bad";
+    } else if (marginPct != null && marginPct < 20) {
+      actBadge.className = "diag-badge warn";
+    } else {
+      actBadge.className = "diag-badge ok";
+    }
     $("actuator-desc").textContent = `Önerilen Aktüatör: ${actSel.model || actSel.recommended_size || "Pnömatik Diyafram / Piston"}, Emniyet Konumu: ${failSafe}.`;
   }
 
@@ -1901,7 +1947,7 @@ function makeSurfaceSprite(THREE, text, color = "#cbd5e1", scale = 1.0, isBold =
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.minFilter = THREE.LinearFilter;
-  const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false });
+  const spriteMat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: true });
   const sprite = new THREE.Sprite(spriteMat);
   sprite.scale.set(2.4 * scale, 0.6 * scale, 1.0);
   return sprite;
@@ -1951,9 +1997,28 @@ function createViewer(container) {
 
   const group = new THREE.Group();
   scene.add(group);
+  const staticGroup = new THREE.Group();
+  scene.add(staticGroup);
   const floor = new THREE.GridHelper(10, 20, 0x1e3a56, 0x112338);
   scene.add(floor);
-  const viewer = { scene, camera, renderer, controls, group, container, initialized: false, visible: true, needsRender: true, contextLost: false };
+  const viewer = {
+    scene,
+    camera,
+    renderer,
+    controls,
+    group,
+    staticGroup,
+    staticBuilt: false,
+    mountedMeshKey: null,
+    valveTravel: 0,
+    container,
+    initialized: false,
+    visible: true,
+    needsRender: true,
+    contextLost: false,
+    resizeObserver: null,
+    intersectionObserver: null,
+  };
   renderer.domElement.tabIndex = 0;
   renderer.domElement.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
@@ -1968,9 +2033,11 @@ function createViewer(container) {
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     clearTimeout(viewer.contextLostTimer);
     viewer.contextLost = false;
+    viewer.mountedMeshKey = null;
     if (viewer.renderer.domElement.parentElement !== viewer.container) {
       viewer.container.replaceChildren(viewer.renderer.domElement);
     }
+    if (state.pendingResult) renderVisuals(state.pendingResult);
     markViewerDirty(viewer);
   });
   renderer.domElement.addEventListener("keydown", (event) => {
@@ -1999,12 +2066,14 @@ function createViewer(container) {
     camera.updateProjectionMatrix();
     markViewerDirty(viewer);
   };
-  new ResizeObserver(resize).observe(container);
+  viewer.resizeObserver = new ResizeObserver(resize);
+  viewer.resizeObserver.observe(container);
   if (typeof IntersectionObserver !== "undefined") {
-    new IntersectionObserver(([entry]) => {
+    viewer.intersectionObserver = new IntersectionObserver(([entry]) => {
       viewer.visible = entry.isIntersecting;
       if (viewer.visible) markViewerDirty(viewer);
-    }).observe(container);
+    });
+    viewer.intersectionObserver.observe(container);
   }
   controls.addEventListener("change", () => {
     markViewerDirty(viewer);
@@ -2013,13 +2082,53 @@ function createViewer(container) {
   return viewer;
 }
 
-function renderValveMesh(parts, openingPct = 0) {
+function renderValveMesh(parts, openingPct = 0, dn = 50, valveType = "globe") {
   const viewer = state.valveViewer;
   if (!viewer || viewer.contextLost || !parts || !parts.length) return;
   const { THREE } = state.three;
   const opening = Math.max(0, Math.min(100, Number(openingPct) || 0));
+  const meshKey = `${Math.max(15, Math.min(1000, Math.round(Number(dn) || 50)))}:${valveType}`;
   if (viewer.renderer.domElement.parentElement !== viewer.container) {
     viewer.container.replaceChildren(viewer.renderer.domElement);
+  }
+  const applyOpeningState = () => {
+    const travel = (viewer.valveTravel || 0) * (opening / 100);
+    const discAngle = (opening / 100) * (Math.PI / 2);
+    for (const child of viewer.group.children) {
+      if (child.userData.partName === "Mil" || child.userData.partName === "El çarkı") {
+        child.position.z = travel;
+      } else if (child.userData.partName === "Klape/Disk" || child.userData.partName === "Küresel Klape") {
+        child.rotation.z = discAngle;
+      }
+    }
+    const legend = $("valve-legend");
+    if (legend && parts) {
+      legend.replaceChildren();
+      const seen = new Set();
+      for (const part of parts) {
+        if (seen.has(part.name)) continue;
+        seen.add(part.name);
+        const item = document.createElement("span");
+        const swatch = document.createElement("i");
+        swatch.className = "swatch";
+        swatch.style.background = part.color || "#94a3b8";
+        item.append(swatch, document.createTextNode(part.name));
+        legend.append(item);
+      }
+      const travelNote = document.createElement("span");
+      travelNote.className = "hint";
+      travelNote.textContent = `Mil/klape: %${display(opening, 1)} açıklık`;
+      legend.append(travelNote);
+    }
+    viewer.renderer.domElement.setAttribute(
+      "aria-label",
+      `3B vana modeli; mil ve el çarkı %${display(opening, 1)} açıklıkta. Sürükleyerek döndürün, tekerlekle yakınlaştırın.`,
+    );
+    markViewerDirty(viewer);
+  };
+  if (viewer.mountedMeshKey === meshKey && viewer.group.children.length > 0) {
+    applyOpeningState();
+    return;
   }
   clearViewer(viewer);
   viewer.group.position.set(0, 0, 0);
@@ -2033,8 +2142,8 @@ function renderValveMesh(parts, openingPct = 0) {
     geometry.computeVertexNormals();
     const material = new THREE.MeshStandardMaterial({
       color: part.color || "#94a3b8",
-      metalness: 0.55,
-      roughness: 0.38,
+      metalness: 0.28,
+      roughness: 0.42,
       flatShading: true,
       side: THREE.DoubleSide,
     });
@@ -2052,47 +2161,88 @@ function renderValveMesh(parts, openingPct = 0) {
   if (initialBounds.isEmpty()) return;
   const initialSize = initialBounds.getSize(new THREE.Vector3());
   const maxDimension = Math.max(initialSize.x, initialSize.y, initialSize.z) || 1;
-  const travel = maxDimension * 0.06 * (opening / 100);
-  viewer.group.scale.setScalar(4.4 / maxDimension);
+  viewer.valveTravel = maxDimension * 0.06;
+  const dnScale = Math.pow(Math.max(15, Math.min(1000, Number(dn) || 50)) / 100, 0.22);
+  viewer.group.scale.setScalar((4.4 / maxDimension) * dnScale);
   const scaledBounds = new THREE.Box3().setFromObject(viewer.group);
   const center = scaledBounds.getCenter(new THREE.Vector3());
   viewer.group.position.sub(center);
   const restBounds = new THREE.Box3().setFromObject(viewer.group);
   viewer.group.position.y -= restBounds.min.y - 0.18;
-  for (const child of viewer.group.children) {
-    if (child.userData.partName === "Mil" || child.userData.partName === "El çarkı") {
-      child.position.z = travel;
-    }
-  }
+  viewer.mountedMeshKey = meshKey;
   if (!viewer.initialized) {
     viewer.camera.position.set(5.6, 4.4, 6.4);
     viewer.controls.target.set(0, 1.25, 0);
     viewer.initialized = true;
   }
   viewer.controls.update();
+  applyOpeningState();
+}
 
-  const legend = $("valve-legend");
-  legend.replaceChildren();
-  const seen = new Set();
-  for (const part of parts) {
-    if (seen.has(part.name)) continue;
-    seen.add(part.name);
-    const item = document.createElement("span");
-    const swatch = document.createElement("i");
-    swatch.className = "swatch";
-    swatch.style.background = part.color || "#94a3b8";
-    item.append(swatch, document.createTextNode(part.name));
-    legend.append(item);
-  }
-  const travelNote = document.createElement("span");
-  travelNote.className = "hint";
-  travelNote.textContent = `Mil/el çarkı: %${display(opening, 1)} açıklık`;
-  legend.append(travelNote);
-  viewer.renderer.domElement.setAttribute(
-    "aria-label",
-    `3B vana modeli; mil ve el çarkı %${display(opening, 1)} açıklıkta. Sürükleyerek döndürün, tekerlekle yakınlaştırın.`,
+function _ensureSurfaceStaticDecor(viewer, THREE) {
+  if (viewer.staticBuilt) return;
+  const boxGeo = new THREE.BoxGeometry(4, 3, 3);
+  const frame = new THREE.LineSegments(
+    new THREE.EdgesGeometry(boxGeo),
+    new THREE.LineBasicMaterial({ color: 0x2a5a7d, transparent: true, opacity: 0.6 }),
   );
-  markViewerDirty(viewer);
+  boxGeo.dispose();
+  frame.position.y = 1.5;
+  viewer.staticGroup.add(frame);
+
+  const axisLineMatX = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 });
+  const axisLineMatZ = new THREE.LineBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.85 });
+  const axisLineMatY = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 });
+
+  viewer.staticGroup.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2, 0, 1.5), new THREE.Vector3(2, 0, 1.5)]),
+    axisLineMatX,
+  ));
+  viewer.staticGroup.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(2, 0, -1.5), new THREE.Vector3(2, 0, 1.5)]),
+    axisLineMatZ,
+  ));
+  viewer.staticGroup.add(new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2, 0, 1.5), new THREE.Vector3(-2, 3, 1.5)]),
+    axisLineMatY,
+  ));
+
+  const labelX = makeSurfaceSprite(THREE, "X: Vana Açıklığı (%0 - %100)", "#38bdf8", 1.05);
+  labelX.position.set(0, -0.45, 2.08);
+  viewer.staticGroup.add(labelX);
+
+  const labelZ = makeSurfaceSprite(THREE, "Z: Vana Otoritesi PR (0.05 - 1.0)", "#c084fc", 1.05);
+  labelZ.position.set(2.68, -0.45, 0);
+  viewer.staticGroup.add(labelZ);
+
+  const labelY = makeSurfaceSprite(THREE, "Y: Bağıl Debi (%0 - %100)", "#34d399", 0.95);
+  labelY.position.set(-2.18, 1.72, 1.85);
+  viewer.staticGroup.add(labelY);
+
+  const tickX0 = makeSurfaceSprite(THREE, "%0", "#94a3b8", 0.60, false);
+  tickX0.position.set(-2.0, -0.18, 1.82);
+  viewer.staticGroup.add(tickX0);
+
+  const tickX100 = makeSurfaceSprite(THREE, "%100", "#94a3b8", 0.60, false);
+  tickX100.position.set(2.0, -0.18, 1.82);
+  viewer.staticGroup.add(tickX100);
+
+  const tickZ0 = makeSurfaceSprite(THREE, "0.05", "#94a3b8", 0.60, false);
+  tickZ0.position.set(2.42, -0.18, -1.35);
+  viewer.staticGroup.add(tickZ0);
+
+  const tickZ1 = makeSurfaceSprite(THREE, "1.0", "#94a3b8", 0.60, false);
+  tickZ1.position.set(2.42, -0.18, 1.50);
+  viewer.staticGroup.add(tickZ1);
+
+  const tickY0 = makeSurfaceSprite(THREE, "%0", "#94a3b8", 0.60, false);
+  tickY0.position.set(-2.42, 0.05, 1.78);
+  viewer.staticGroup.add(tickY0);
+
+  const tickY100 = makeSurfaceSprite(THREE, "%100", "#94a3b8", 0.60, false);
+  tickY100.position.set(-2.42, 3.0, 1.78);
+  viewer.staticGroup.add(tickY100);
+  viewer.staticBuilt = true;
 }
 
 function renderSurface(surface) {
@@ -2102,6 +2252,7 @@ function renderSurface(surface) {
   if (viewer.renderer.domElement.parentElement !== viewer.container) {
     viewer.container.replaceChildren(viewer.renderer.domElement);
   }
+  _ensureSurfaceStaticDecor(viewer, THREE);
   clearViewer(viewer);
   const openings = surface.openings || [];
   const authorities = surface.authorities || [];
@@ -2116,7 +2267,7 @@ function renderSurface(surface) {
   for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < cols; c += 1) {
       const opening = Number(openings[c]) / 100;
-      const authority = Number(authorities[r]);
+      const authority = Math.max(0.05, Math.min(1.0, Number(authorities[r])));
       const flow = Math.max(0, Math.min(1, Number(grid[r][c]) / 100));
       positions.push((opening - 0.5) * 4, flow * 3, (authority - 0.5) * 3);
       color.setHSL(0.62 - 0.62 * flow, 0.82, 0.52);
@@ -2152,73 +2303,10 @@ function renderSurface(surface) {
   );
   viewer.group.add(wire);
 
-  const boxGeo = new THREE.BoxGeometry(4, 3, 3);
-  const frame = new THREE.LineSegments(
-    new THREE.EdgesGeometry(boxGeo),
-    new THREE.LineBasicMaterial({ color: 0x2a5a7d, transparent: true, opacity: 0.6 }),
-  );
-  boxGeo.dispose();
-  frame.position.y = 1.5;
-  viewer.group.add(frame);
-
-  // 3D Axis lines along primary base and vertical edges
-  const axisLineMatX = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 });
-  const axisLineMatZ = new THREE.LineBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.85 });
-  const axisLineMatY = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.85 });
-
-  viewer.group.add(new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2, 0, 1.5), new THREE.Vector3(2, 0, 1.5)]),
-    axisLineMatX,
-  ));
-  viewer.group.add(new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(2, 0, -1.5), new THREE.Vector3(2, 0, 1.5)]),
-    axisLineMatZ,
-  ));
-  viewer.group.add(new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-2, 0, 1.5), new THREE.Vector3(-2, 3, 1.5)]),
-    axisLineMatY,
-  ));
-
-  // 3D Axis Billboard Labels
-  const labelX = makeSurfaceSprite(THREE, "X: Vana Açıklığı (%0 - %100)", "#38bdf8", 1.05);
-  labelX.position.set(0, -0.42, 1.88);
-  viewer.group.add(labelX);
-
-  const labelZ = makeSurfaceSprite(THREE, "Z: Vana Otoritesi PR (0.05 - 1.0)", "#c084fc", 1.05);
-  labelZ.position.set(2.52, -0.42, 0);
-  viewer.group.add(labelZ);
-
-  const labelY = makeSurfaceSprite(THREE, "Y: Bağıl Debi (%0 - %100)", "#34d399", 1.05);
-  labelY.position.set(-2.55, 1.5, 1.78);
-  viewer.group.add(labelY);
-
-  // Ticks
-  const tickX0 = makeSurfaceSprite(THREE, "%0", "#94a3b8", 0.60, false);
-  tickX0.position.set(-2.0, -0.16, 1.72);
-  viewer.group.add(tickX0);
-
-  const tickX100 = makeSurfaceSprite(THREE, "%100", "#94a3b8", 0.60, false);
-  tickX100.position.set(2.0, -0.16, 1.72);
-  viewer.group.add(tickX100);
-
-  const tickZ0 = makeSurfaceSprite(THREE, "0.05", "#94a3b8", 0.60, false);
-  tickZ0.position.set(2.32, -0.16, -1.35);
-  viewer.group.add(tickZ0);
-
-  const tickZ1 = makeSurfaceSprite(THREE, "1.0", "#94a3b8", 0.60, false);
-  tickZ1.position.set(2.32, -0.16, 1.50);
-  viewer.group.add(tickZ1);
-
-  const tickY0 = makeSurfaceSprite(THREE, "%0", "#94a3b8", 0.60, false);
-  tickY0.position.set(-2.28, 0.05, 1.68);
-  viewer.group.add(tickY0);
-
-  const tickY100 = makeSurfaceSprite(THREE, "%100", "#94a3b8", 0.60, false);
-  tickY100.position.set(-2.28, 3.0, 1.68);
-  viewer.group.add(tickY100);
   const operating = surface.operating || {};
+  const opPr = Math.max(0.05, Math.min(1.0, Number(operating.authority_pr) || 0.5));
   const opX = ((Number(operating.opening_pct) || 0) / 100 - 0.5) * 4;
-  const opZ = ((Number(operating.authority_pr) || 0.5) - 0.5) * 3;
+  const opZ = (opPr - 0.5) * 3;
   const opY = Math.max(0, Math.min(1, (Number(operating.flow_pct) || 0) / 100)) * 3;
   const dot = new THREE.Mesh(
     new THREE.SphereGeometry(0.09, 20, 20),
@@ -2250,12 +2338,22 @@ function renderSurface(surface) {
   markViewerDirty(viewer);
 }
 
+function inferValveType(data) {
+  const manualType = state.flow2dType || $("flow2d-type")?.value;
+  if (manualType && manualType !== "globe") return manualType;
+  const style = `${data?.vendor?.style || ""} ${data?.vendor?.family || ""}`.toLowerCase();
+  if (style.includes("butterfly") || style.includes("kelebek")) return "butterfly";
+  if (style.includes("ball") || style.includes("küresel") || style.includes("v-port") || style.includes("vport")) return "ball";
+  if (style.includes("angle") || style.includes("açılı") || style.includes("cage") || style.includes("kafes") || style.includes("drag")) return "angle_cage";
+  return manualType || "globe";
+}
+
 function renderVisuals(data) {
   if (data.visuals?.curve) renderCurve(data.visuals.curve);
   updateFlow2D(data);
   if (!state.three) return;
   const openingPct = data.visuals?.surface?.operating?.opening_pct ?? data.opening_percent ?? 0;
-  loadValveMesh(data.valve_dn_mm, openingPct);
+  loadValveMesh(data.valve_dn_mm, openingPct, inferValveType(data));
   if (data.visuals?.surface) renderSurface(data.visuals.surface);
 }
 
@@ -2285,10 +2383,10 @@ async function updateFlow2D(data) {
         ?? data.fluid?.flow_m3h
       ) || 25.0,
       opening_pct: Number(data.opening_percent) || 70.0,
-      fl: Number(data.fl) || 0.90,
+      fl: Number(data.vendor?.FL ?? data.fluid?.vendor_fl ?? data.intermediate_values?.FL_valve_only ?? data.fl) || 0.90,
       is_choked: Boolean(data.is_choked),
       fluid_type: data.service || state.service || "liquid",
-      viscosity_pa_s: Number(data.viscosity_pa_s ?? data.fluid?.viscosity_pa_s) || 0.001,
+      viscosity_pa_s: Number(data.viscosity_pa_s ?? data.fluid?.viscosity_pa_s ?? (data.viscosity_cp != null ? Number(data.viscosity_cp) / 1000 : null)) || 0.001,
       sonic_velocity_m_s: Number(data.velocity?.speed_of_sound_m_s ?? data.fluid?.speed_of_sound) || (state.service === "liquid" ? 1480.0 : 340.0),
       nx: 140,
       ny: 50,
@@ -2297,22 +2395,28 @@ async function updateFlow2D(data) {
     const simResult = await postJson("/api/flow-simulation-2d", payload, signal);
     if (!signal.aborted) state.flow2DViewer.update(simResult);
   } catch (err) {
-    if (err?.name !== "AbortError") console.error("2D Flow simulation update error:", err);
+    if (err?.name !== "AbortError") {
+      console.error("2D Flow simulation update error:", err);
+      if ($("f2d-cav")) $("f2d-cav").textContent = "Akış simülasyonu hatası";
+    }
   }
 }
 
-async function loadValveMesh(dn, openingPct = 0) {
+async function loadValveMesh(dn, openingPct = 0, valveType = "globe") {
   const key = Math.max(15, Math.min(1000, Math.round(Number(dn) || 50)));
+  const vType = String(valveType || "globe").toLowerCase().trim();
+  const cacheKey = `${key}:${vType}`;
   const request = ++state.meshRequest;
-  if (state.meshCache.has(key)) {
-    renderValveMesh(state.meshCache.get(key), openingPct);
+  if (state.meshCache.has(cacheKey)) {
+    renderValveMesh(state.meshCache.get(cacheKey), openingPct, key, vType);
     return;
   }
   try {
-    const data = await fetchJson(`/api/valve-mesh?dn=${key}`);
-    state.meshCache.set(key, data.parts);
-    if (request === state.meshRequest) renderValveMesh(data.parts, openingPct);
+    const data = await fetchJson(`/api/valve-mesh?dn=${key}&valve_type=${encodeURIComponent(vType)}`, { signal: resetAbortChannel("mesh") });
+    state.meshCache.set(cacheKey, data.parts);
+    if (request === state.meshRequest) renderValveMesh(data.parts, openingPct, key, vType);
   } catch (error) {
+    if (error?.name === "AbortError") return;
     if (request === state.meshRequest) show3dFallback($("valve-view"), `Vana modeli yüklenemedi: ${error.message}`);
   }
 }
@@ -2481,6 +2585,16 @@ function applyScenario(service) {
   }
   updateUnitLabels(service);
   if (service === "liquid") {
+    if ($("liquid-preset-filter")) $("liquid-preset-filter").value = "";
+    const lChips = $("liquid-category-chips");
+    if (lChips) {
+      for (const b of lChips.querySelectorAll(".chip-btn")) {
+        const isAll = b.dataset.cat === "all";
+        b.classList.toggle("active", isAll);
+        b.setAttribute("aria-pressed", String(isAll));
+      }
+    }
+    rebuildPresetSelect("liquid");
     $("liquid-flow").value = "25";
     $("liquid-p1").value = "8";
     $("liquid-p2").value = "5";
@@ -2488,6 +2602,20 @@ function applyScenario(service) {
     $("liquid-preset").value = "Water";
     applyLiquidPreset();
   } else if (service === "gas") {
+    if ($("gas-preset-filter")) $("gas-preset-filter").value = "";
+    const gChips = $("gas-category-chips");
+    if (gChips) {
+      for (const b of gChips.querySelectorAll(".chip-btn")) {
+        const isAll = b.dataset.cat === "all";
+        b.classList.toggle("active", isAll);
+        b.setAttribute("aria-pressed", String(isAll));
+      }
+    }
+    rebuildPresetSelect("gas");
+    if ($("gas-manual-toggle")) {
+      $("gas-manual-toggle").checked = false;
+      toggleManualGasFields();
+    }
     $("gas-composition-toggle").checked = false;
     $("gas-composition-toggle").disabled = false;
     updateGasCompositionVisibility();
@@ -2749,6 +2877,9 @@ async function exportProject() {
     vendor_key: $("vendor")?.value || "fisher_globe_eqpct",
     design_margin_pct: numOr("margin", 15),
     flow_characteristic: $("characteristic")?.value || "equal_percentage",
+    authority_pr: numOr("authority", 0.5),
+    target_dn_mm: optionalNumber("target-dn"),
+    advanced_two_phase: Boolean(state.advanceTwoPhase),
   };
   if (Number.isFinite(pipeInVal) && pipeInVal > 0) data[`${s}_pipe_in_mm`] = pipeInVal;
   if (Number.isFinite(pipeOutVal) && pipeOutVal > 0) data[`${s}_pipe_out_mm`] = pipeOutVal;
@@ -2758,6 +2889,8 @@ async function exportProject() {
     data.liquid_density = numOr("liquid-density", 998.0);
     data.liquid_pv = numOr("liquid-pv", 0.023);
     data.liquid_pc = numOr("liquid-pc", 220.64);
+    data.liquid_pv_unit = "bar_a";
+    data.liquid_pc_unit = "bar_a";
     data.liquid_mu = numOr("liquid-viscosity", 0.00089);
   } else if (s === "gas") {
     data.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
@@ -2816,8 +2949,9 @@ function populateFormFromProject(payload) {
     $("vendor").value = vendorKey;
     updateVendorInfo();
   }
-  if (d.design_margin_pct !== undefined && $("margin")) {
-    $("margin").value = String(d.design_margin_pct);
+  const marginVal = d.design_margin_pct ?? d.design_margin;
+  if (marginVal !== undefined && $("margin")) {
+    $("margin").value = String(marginVal);
     setRangeLabels();
   }
   if (d.flow_characteristic && $("characteristic")) $("characteristic").value = d.flow_characteristic;
@@ -2834,12 +2968,13 @@ function populateFormFromProject(payload) {
     if (d.liquid_preset_label && $("liquid-preset")) $("liquid-preset").value = d.liquid_preset_label;
     const hasCustomProps = d.liquid_density !== undefined || d.liquid_pv !== undefined || d.liquid_pc !== undefined || d.liquid_mu !== undefined;
     if (d.liquid_density !== undefined && $("liquid-density")) $("liquid-density").value = String(d.liquid_density);
-    const pvUnit = d.liquid_pres_unit ? d.liquid_pres_unit.replace("_g", "_a") : "bar_a";
+    const pvUnit = d.liquid_pv_unit ?? (d.liquid_pres_unit ? d.liquid_pres_unit.replace("_g", "_a") : "bar_a");
+    const pcUnit = d.liquid_pc_unit ?? (d.liquid_pres_unit ? d.liquid_pres_unit.replace("_g", "_a") : "bar_a");
     if (d.liquid_pv !== undefined && $("liquid-pv")) {
       $("liquid-pv").value = String(pvUnit === "bar_a" ? d.liquid_pv : _toBarA(Number(d.liquid_pv), pvUnit));
     }
     if (d.liquid_pc !== undefined && $("liquid-pc")) {
-      $("liquid-pc").value = String(pvUnit === "bar_a" ? d.liquid_pc : _toBarA(Number(d.liquid_pc), pvUnit));
+      $("liquid-pc").value = String(pcUnit === "bar_a" ? d.liquid_pc : _toBarA(Number(d.liquid_pc), pcUnit));
     }
     if (d.liquid_mu !== undefined && $("liquid-viscosity")) $("liquid-viscosity").value = String(d.liquid_mu);
     if (hasCustomProps) state.liquidPresetAuto = false;
@@ -2891,8 +3026,14 @@ async function openIsa20Modal() {
     showToast("Önce bir boyutlandırma hesaplaması yapın.");
     return;
   }
+  const btn = $("btn-isa20-report");
+  const origText = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Oluşturuluyor…";
+  }
   try {
-    const s = state.service;
+    const s = state.pendingResult.service || state.service;
     const fluidName = s === "liquid"
       ? ($("liquid-preset")?.value || "Water")
       : s === "gas"
@@ -2900,7 +3041,7 @@ async function openIsa20Modal() {
         : "Buhar";
     const data = await postJson("/api/report/isa20", {
       tag_number: "FCV-101",
-      service_description: `${SERVICE_LABELS[s]} Kontrol Vanası`,
+      service_description: `${SERVICE_LABELS[s] || s} Kontrol Vanası`,
       line_number: '3"-PR-100',
       pid_number: "PID-001",
       service_type: s,
@@ -2908,13 +3049,26 @@ async function openIsa20Modal() {
       sizing_result: state.pendingResult,
       vendor_key: $("vendor").value,
     });
-    state.activeReport = { type: "isa20", text: data.markdown, filename: "ISA20_Datasheet_FCV101.md" };
+    state.activeReport = {
+      type: "isa20",
+      text: data.markdown,
+      html: data.html || null,
+      filename: "ISA20_Datasheet_FCV101.md",
+      htmlFilename: "ISA20_Datasheet_FCV101.html",
+    };
+    if ($("btn-download-report-html")) $("btn-download-report-html").hidden = !data.html;
     $("modal-report-title").textContent = "ISA Form 20 — Kontrol Vanası Spesifikasyon Sayfası";
     const safeMd = escapeHtml(data.markdown);
     $("modal-report-content").innerHTML = `<pre>${safeMd}</pre>`;
-    $("report-modal").showModal();
+    const rptModal = $("report-modal");
+    if (rptModal && !rptModal.open) rptModal.showModal();
   } catch (err) {
     showError(`ISA-20 raporu oluşturulamadı: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 }
 
@@ -2923,20 +3077,33 @@ async function openMarkdownReportModal() {
     showToast("Önce bir boyutlandırma hesaplaması yapın.");
     return;
   }
+  const btn = $("btn-md-report");
+  const origText = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Oluşturuluyor…";
+  }
   try {
-    const s = state.service;
+    const s = state.pendingResult.service || state.service;
     const data = await postJson("/api/report/markdown", {
-      service: SERVICE_LABELS[s],
+      service: SERVICE_LABELS[s] || s,
       fluid_summary: state.pendingResult.fluid,
       sizing_result: state.pendingResult,
     });
-    state.activeReport = { type: "md", text: data.report_markdown, filename: "Control_Valve_Sizing_Report.md" };
+    state.activeReport = { type: "md", text: data.report_markdown, html: null, filename: "Control_Valve_Sizing_Report.md" };
+    if ($("btn-download-report-html")) $("btn-download-report-html").hidden = true;
     $("modal-report-title").textContent = "Mühendislik Boyutlandırma Raporu (IEC 60534)";
     const safeMd = escapeHtml(data.report_markdown);
     $("modal-report-content").innerHTML = `<pre>${safeMd}</pre>`;
-    $("report-modal").showModal();
+    const rptModal = $("report-modal");
+    if (rptModal && !rptModal.open) rptModal.showModal();
   } catch (err) {
     showError(`Mühendislik raporu oluşturulamadı: ${err.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 }
 
@@ -2962,26 +3129,46 @@ async function evaluateMultiCase() {
   const maxP1 = $("mc-max-p1")?.value ? _toBarA(Number($("mc-max-p1").value), presUnit) : normP1;
   const maxP2 = $("mc-max-p2")?.value ? _toBarA(Number($("mc-max-p2").value), presUnit) : normP2;
 
+  const mcBtn = $("btn-eval-multicase");
+  if (mcBtn) mcBtn.disabled = true;
   try {
     let convFlows = [minFlow, normFlow, maxFlow];
+    const hasCustomComp = s === "gas" && !$("gas-manual-toggle")?.checked && gasCompositionEnabled();
+    const compRows = hasCustomComp ? gasCompositionRows() : null;
+    const compBasis = $("gas-composition-basis")?.value || "molar";
     if (flowUnit !== targetFlowUnit) {
-      const convCtx = {};
-      if (s === "liquid") {
-        convCtx.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
-      } else if (s === "gas" && (["m3h", "kgh"].includes(flowUnit) || ["m3h", "kgh"].includes(targetFlowUnit))) {
-        convCtx.pressure_bar_a = normP1;
-        convCtx.temperature_c = normTemp;
-        convCtx.gas_preset = $("gas-preset")?.value || "Doğal Gaz";
-        convCtx.gas_model = $("gas-model")?.value || "auto";
+      if (s === "gas" && (["m3h", "kgh"].includes(flowUnit) || ["m3h", "kgh"].includes(targetFlowUnit))) {
+        const casePairs = [
+          [minFlow, minP1],
+          [normFlow, normP1],
+          [maxFlow, maxP1],
+        ];
+        const baseCtx = {
+          temperature_c: normTemp,
+          gas_preset: $("gas-preset")?.value || "Doğal Gaz",
+          gas_model: $("gas-model")?.value || "auto",
+        };
         if ($("gas-manual-toggle")?.checked) {
-          convCtx.molecular_weight = Number($("gas-mw")?.value) || 16.04;
-          convCtx.specific_heat_ratio = Number($("gas-k")?.value) || 1.3;
-          convCtx.z = Number($("gas-z")?.value) || 1.0;
-          convCtx.viscosity_pa_s = Number($("gas-viscosity")?.value) || 1.1e-5;
+          baseCtx.molecular_weight = Number($("gas-mw")?.value) || 16.04;
+          baseCtx.specific_heat_ratio = Number($("gas-k")?.value) || 1.3;
+          baseCtx.z = Number($("gas-z")?.value) || 1.0;
+          baseCtx.viscosity_pa_s = Number($("gas-viscosity")?.value) || 1.1e-5;
+        } else if (compRows) {
+          baseCtx.composition = compRows;
+          baseCtx.composition_basis = compBasis;
         }
+        const results = await Promise.all(
+          casePairs.map(([flVal, p1Val]) =>
+            convertValues(`${s}_flow`, [flVal], flowUnit, targetFlowUnit, { ...baseCtx, pressure_bar_a: p1Val })
+          )
+        );
+        convFlows = results.map((r) => r.values[0]);
+      } else {
+        const convCtx = {};
+        if (s === "liquid") convCtx.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
+        const convData = await convertValues(`${s}_flow`, convFlows, flowUnit, targetFlowUnit, convCtx);
+        convFlows = convData.values;
       }
-      const convData = await convertValues(`${s}_flow`, convFlows, flowUnit, targetFlowUnit, convCtx);
-      convFlows = convData.values;
     }
 
     const cases = [
@@ -2999,6 +3186,10 @@ async function evaluateMultiCase() {
       xt: pendingFluid.xt ?? pendingVendor.xT ?? pendingVendor.xt ?? 0.7,
       fd: pendingFluid.fd ?? pendingVendor.Fd ?? pendingVendor.fd ?? 1.0,
     };
+    if (compRows) {
+      baseFluid.composition = compRows;
+      baseFluid.composition_basis = compBasis;
+    }
     if (s === "liquid" && baseFluid.density_kg_m3 == null) {
       baseFluid.density_kg_m3 = Number($("liquid-density")?.value) || 998.0;
       baseFluid.vapor_pressure_bar_a = Number($("liquid-pv")?.value) || 0.023;
@@ -3006,8 +3197,6 @@ async function evaluateMultiCase() {
       baseFluid.viscosity_pa_s = Number($("liquid-viscosity")?.value) || 0.00089;
     }
 
-    const mcBtn = $("btn-eval-multicase");
-    if (mcBtn) mcBtn.disabled = true;
     const data = await postJson("/api/size/multi-case", {
       service: s,
       cases,
@@ -3021,7 +3210,6 @@ async function evaluateMultiCase() {
   } catch (err) {
     showError(`Çoklu durum analizi hatası: ${err.message}`);
   } finally {
-    const mcBtn = $("btn-eval-multicase");
     if (mcBtn) mcBtn.disabled = false;
   }
 }
@@ -3041,6 +3229,14 @@ function renderMultiCaseResults(data) {
   if (!rec) {
     container.append(warningBox("Hiçbir vana tüm çalışma koşullarını karşılayamadı. Paralel split-range değerlendirin."));
     return;
+  }
+
+  if (rec.valve) {
+    const recSummary = document.createElement("p");
+    recSummary.className = "muted-note";
+    recSummary.style.margin = "0 0 8px";
+    recSummary.textContent = `Önerilen Vana: DN${rec.valve.dn_mm} (${rec.valve.inch}) · Rated Cv ${display(rec.valve.cv_rated, 1)}`;
+    container.append(recSummary);
   }
 
   const table = document.createElement("table");
@@ -3067,30 +3263,88 @@ function renderMultiCaseResults(data) {
   }
 }
 
+const LIQUID_CATEGORIES = {
+  all: () => true,
+  water: (k) => /water|su|glycol|glikol/i.test(k),
+  hc: (k) => /oil|diesel|fuel|yag|yakit|dizel|propane|propan/i.test(k),
+  chem: (k) => /methanol|metanol|ammonia|amonyak|acid|caustic/i.test(k),
+  cryo: (k) => /lng|hydrogen|hidrojen/i.test(k),
+};
+
+const GAS_CATEGORIES = {
+  all: () => true,
+  natgas: (k) => /doğal|dogal|metan|methane|etan|ethane/i.test(k),
+  air_n2: (k) => /hava|air|nitrojen|azot|argon|oksijen|oxygen|helyum|helium/i.test(k),
+  h2: (k) => /hidrojen|hydrogen|syngas|sentez|h2-ng/i.test(k),
+  co2_spec: (k) => /co2|karbon|propan|bütan|butane|klor|chlorine|amonyak|ammonia/i.test(k),
+};
+
+function rebuildPresetSelect(service) {
+  const isLiquid = service === "liquid";
+  const select = $(isLiquid ? "liquid-preset" : "gas-preset");
+  const filterInput = $(isLiquid ? "liquid-preset-filter" : "gas-preset-filter");
+  const chipsContainer = $(isLiquid ? "liquid-category-chips" : "gas-category-chips");
+  if (!select || !state.meta) return null;
+
+  const activeCat = chipsContainer?.querySelector(".chip-btn.active")?.dataset.cat || "all";
+  const q = (filterInput?.value || "").toLowerCase().trim();
+  const catMap = isLiquid ? LIQUID_CATEGORIES : GAS_CATEGORIES;
+  const catFn = catMap[activeCat] || catMap.all;
+  const current = select.value;
+
+  if (isLiquid) {
+    const items = state.meta.liquid_presets || [];
+    const filtered = items.filter((item) => {
+      const hay = `${item.key} ${item.label || ""}`;
+      return catFn(hay) && (!q || hay.toLowerCase().includes(q));
+    });
+    const list = filtered.length ? filtered : items;
+    fillSelect(select, list, "key", "label");
+    if (list.some((item) => item.key === current)) select.value = current;
+    return select.value;
+  }
+  const items = (state.meta.gas_presets || []).map((item) => item.name);
+  const filtered = items.filter((name) => catFn(name) && (!q || name.toLowerCase().includes(q)));
+  const list = filtered.length ? filtered : items;
+  fillSelect(select, list, (name) => name, (name) => name);
+  if (list.includes(current)) select.value = current;
+  return select.value;
+}
+
 function setupPresetFilters() {
-  const lFilter = $("liquid-preset-filter");
-  if (lFilter) {
-    lFilter.addEventListener("input", () => {
-      const q = lFilter.value.toLowerCase().trim();
-      const select = $("liquid-preset");
-      const items = state.meta?.liquid_presets || [];
-      const current = select.value;
-      const filtered = items.filter((item) => !q || String(item.label || item.key).toLowerCase().includes(q));
-      fillSelect(select, filtered.length ? filtered : items, "key", "label");
-      if (filtered.some((item) => item.key === current)) select.value = current;
+  $("liquid-preset-filter")?.addEventListener("input", () => rebuildPresetSelect("liquid"));
+  $("gas-preset-filter")?.addEventListener("input", () => rebuildPresetSelect("gas"));
+}
+
+function setupCategoryChips() {
+  const lChips = $("liquid-category-chips");
+  if (lChips) {
+    lChips.addEventListener("click", (evt) => {
+      const btn = evt.target.closest(".chip-btn");
+      if (!btn) return;
+      for (const b of lChips.querySelectorAll(".chip-btn")) {
+        const isActive = b === btn;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-pressed", String(isActive));
+      }
+      if (rebuildPresetSelect("liquid")) applyLiquidPreset();
     });
   }
-  const gFilter = $("gas-preset-filter");
-  if (gFilter) {
-    gFilter.addEventListener("input", () => {
-      const q = gFilter.value.toLowerCase().trim();
-      const select = $("gas-preset");
-      const items = (state.meta?.gas_presets || []).map((item) => item.name);
-      const current = select.value;
-      const filtered = items.filter((name) => !q || name.toLowerCase().includes(q));
-      const list = filtered.length ? filtered : items;
-      fillSelect(select, list, (name) => name, (name) => name);
-      if (list.includes(current)) select.value = current;
+
+  const gChips = $("gas-category-chips");
+  if (gChips) {
+    gChips.addEventListener("click", (evt) => {
+      const btn = evt.target.closest(".chip-btn");
+      if (!btn) return;
+      for (const b of gChips.querySelectorAll(".chip-btn")) {
+        const isActive = b === btn;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-pressed", String(isActive));
+      }
+      if (rebuildPresetSelect("gas")) {
+        updateGasProperties();
+        scheduleRecalc();
+      }
     });
   }
 }
@@ -3167,73 +3421,9 @@ function setupUnitConverter() {
 
   $("btn-open-converter")?.addEventListener("click", () => {
     updateConvUnits();
-    modal?.showModal();
+    if (modal && !modal.open) modal.showModal();
   });
   $("modal-converter-close")?.addEventListener("click", () => modal?.close());
-}
-
-const LIQUID_CATEGORIES = {
-  all: () => true,
-  water: (k) => /water|su|glycol|glikol/i.test(k),
-  hc: (k) => /oil|diesel|fuel|yag|yakit|dizel|propane|propan/i.test(k),
-  chem: (k) => /methanol|metanol|ammonia|amonyak|acid|caustic/i.test(k),
-  cryo: (k) => /lng|hydrogen|hidrojen/i.test(k),
-};
-
-const GAS_CATEGORIES = {
-  all: () => true,
-  natgas: (k) => /doğal|dogal|metan|methane|etan|ethane/i.test(k),
-  air_n2: (k) => /hava|air|nitrojen|azot|argon|oksijen|oxygen/i.test(k),
-  h2: (k) => /hidrojen|hydrogen|syngas|sentez/i.test(k),
-  co2_spec: (k) => /co2|karbon|propan|bütan|butane/i.test(k),
-};
-
-function setupCategoryChips() {
-  const lChips = $("liquid-category-chips");
-  if (lChips) {
-    lChips.addEventListener("click", (evt) => {
-      const btn = evt.target.closest(".chip-btn");
-      if (!btn) return;
-      for (const b of lChips.querySelectorAll(".chip-btn")) b.classList.remove("active");
-      btn.classList.add("active");
-      const cat = btn.dataset.cat;
-      const fn = LIQUID_CATEGORIES[cat] || LIQUID_CATEGORIES.all;
-      const select = $("liquid-preset");
-      let firstVisible = null;
-      for (const opt of select.options) {
-        const match = fn(opt.value) || fn(opt.textContent);
-        opt.hidden = !match;
-        if (match && !firstVisible) firstVisible = opt;
-      }
-      if (firstVisible) {
-        select.value = firstVisible.value;
-        applyLiquidPreset();
-      }
-    });
-  }
-
-  const gChips = $("gas-category-chips");
-  if (gChips) {
-    gChips.addEventListener("click", (evt) => {
-      const btn = evt.target.closest(".chip-btn");
-      if (!btn) return;
-      for (const b of gChips.querySelectorAll(".chip-btn")) b.classList.remove("active");
-      btn.classList.add("active");
-      const cat = btn.dataset.cat;
-      const fn = GAS_CATEGORIES[cat] || GAS_CATEGORIES.all;
-      const select = $("gas-preset");
-      let firstVisible = null;
-      for (const opt of select.options) {
-        const match = fn(opt.value) || fn(opt.textContent);
-        opt.hidden = !match;
-        if (match && !firstVisible) firstVisible = opt;
-      }
-      if (firstVisible) {
-        select.value = firstVisible.value;
-        updateGasProperties();
-      }
-    });
-  }
 }
 
 function updateDeltaPBadges() {
@@ -3375,7 +3565,9 @@ function setupStickyResultsBar() {
 
 function setupShortcuts() {
   const shortcutsModal = $("shortcuts-modal");
-  $("btn-open-shortcuts")?.addEventListener("click", () => shortcutsModal?.showModal());
+  $("btn-open-shortcuts")?.addEventListener("click", () => {
+    if (shortcutsModal && !shortcutsModal.open) shortcutsModal.showModal();
+  });
   $("modal-shortcuts-close")?.addEventListener("click", () => shortcutsModal?.close());
 
   window.addEventListener("keydown", (event) => {
@@ -3389,6 +3581,9 @@ function setupShortcuts() {
       $("converter-modal")?.close();
       $("shortcuts-modal")?.close();
       $("info-modal")?.close();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) {
       return;
     }
     if (document.activeElement && ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
@@ -3405,7 +3600,7 @@ function setupShortcuts() {
     } else if (event.key === "u" || event.key === "U") {
       $("btn-open-converter")?.click();
     } else if (event.key === "?") {
-      shortcutsModal?.showModal();
+      if (shortcutsModal && !shortcutsModal.open) shortcutsModal.showModal();
     }
   });
 }
@@ -3460,6 +3655,17 @@ async function init() {
       showToast("Rapor dosyası indirildi.");
     }
   });
+  $("btn-download-report-html")?.addEventListener("click", () => {
+    if (state.activeReport?.html) {
+      const blob = new Blob([state.activeReport.html], { type: "text/html;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = state.activeReport.htmlFilename || "Report.html";
+      a.click();
+      URL.revokeObjectURL(a.href);
+      showToast("HTML rapor indirildi.");
+    }
+  });
   $("multicase-toggle")?.addEventListener("change", (e) => {
     $("multicase-panel").hidden = !e.target.checked;
   });
@@ -3495,7 +3701,13 @@ async function init() {
     state.flow2DViewer = createFlow2DViewer();
     $("flow2d-type")?.addEventListener("change", (e) => {
       state.flow2dType = e.target.value;
-      if (state.pendingResult) updateFlow2D(state.pendingResult);
+      if (state.pendingResult) {
+        updateFlow2D(state.pendingResult);
+        if (state.three) {
+          const openingPct = state.pendingResult.visuals?.surface?.operating?.opening_pct ?? state.pendingResult.opening_percent ?? 0;
+          loadValveMesh(state.pendingResult.valve_dn_mm, openingPct, inferValveType(state.pendingResult));
+        }
+      }
     });
     await calculate(true);
   } catch (error) {

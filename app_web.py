@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import asdict
 from typing import Any
 
 import pandas as pd
@@ -43,6 +44,7 @@ from valve_sizing import (
     LiquidSizingInput,
     SizingResult,
     SteamSizingInput,
+    _pack_result,
     size_gas_valve,
     size_liquid_valve,
     size_steam_valve,
@@ -179,13 +181,14 @@ def _unit_selectors(prefix: str, flow_units: dict[str, str]) -> tuple[str, str, 
     return current["temp"], current["pres"], current["flow"]
 
 
-def tooltip_label(label: str, help_text: str, key: str | None = None) -> None:
+def tooltip_label(label: str, help_text: str, key: str | None = None, container: Any = None) -> None:
     """Render a label with an info tooltip icon."""
     import html
     safe_label = html.escape(label)
     safe_text = html.escape(help_text)
     key_attr = f' id="{html.escape(key, quote=True)}"' if key else ""
-    st.markdown(
+    target = container if container is not None else st
+    target.markdown(
         f'<div class="tooltip-container">'
         f'  <span class="help-label">{safe_label}</span>'
         f'  <button class="tooltip-btn"{key_attr} title="{safe_text}" aria-label="Yardım: {safe_text}">ⓘ</button>'
@@ -193,6 +196,45 @@ def tooltip_label(label: str, help_text: str, key: str | None = None) -> None:
         f'</div>',
         unsafe_allow_html=True,
     )
+
+
+@st.cache_data(show_spinner=False)
+def _cached_catalog_matches(
+    req_cv: float,
+    design_margin_pct: float,
+    flow_characteristic: str,
+    region_filter: str | None,
+) -> list[Any]:
+    return find_catalog_matches(
+        required_cv=req_cv,
+        design_margin_pct=design_margin_pct,
+        flow_characteristic=flow_characteristic,
+        region_filter=region_filter,
+    )
+
+
+def _result_to_flat_dict(res: SizingResult | dict[str, Any]) -> dict[str, Any]:
+    raw = asdict(res) if not isinstance(res, dict) else dict(res)
+    extra = raw.pop("extra", None)
+    if isinstance(extra, dict):
+        raw.update(extra)
+    return raw
+
+
+@st.cache_data(show_spinner=False)
+def _cached_pdf_report(service: str, fluid_summary: dict, result_dict: dict) -> bytes:
+    from reporting import build_pdf_report
+
+    return bytes(build_pdf_report(service, fluid_summary, _pack_result(result_dict)))
+
+
+@st.cache_data(show_spinner=False)
+def _cached_isa20_reports(result_dict: dict, fluid_name: str, mc_cases: list[dict] | None) -> tuple[str, str]:
+    from reporting import build_isa20_html_report, build_isa20_report
+
+    isa_md = build_isa20_report(result_dict, tag="CV-101", fluid_name=fluid_name, multicase_cases=mc_cases)
+    isa_html = build_isa20_html_report(result_dict, tag="CV-101", fluid_name=fluid_name, multicase_cases=mc_cases)
+    return isa_md, isa_html
 
 
 def _live_render(service: str, result: SizingResult, fluid_summary: dict) -> None:
@@ -531,8 +573,8 @@ def render_result(result: SizingResult) -> None:
                 )
 
             reg_param = None if sel_region == "Tümü" else sel_region
-            matches = find_catalog_matches(
-                required_cv=req_cv,
+            matches = _cached_catalog_matches(
+                req_cv=req_cv,
                 design_margin_pct=float(st.session_state.get("design_margin", 10.0)),
                 flow_characteristic=char_type,
                 region_filter=reg_param,
@@ -631,9 +673,10 @@ def render_result(result: SizingResult) -> None:
                 help="PR >= 0.50 ideal otoritedir. PR < 0.25 durumunda vana yetkisini kaybeder.",
                 key=f"pr_slider_{result['service']}",
             )
+            design_cv = float(result.get("required_cv_with_margin") or result["required_cv"])
             inst = generate_installed_characteristic(
                 rated_cv=float(result["rated_cv"]),
-                required_cv=float(result["required_cv"]),
+                required_cv=design_cv,
                 characteristic=char_type,
                 valve_authority_pr=pr_val,
             )
@@ -709,6 +752,7 @@ def render_result(result: SizingResult) -> None:
                     float(result.get("extra", {}).get("pipe_inlet_diameter_mm", 50.0)),
                     float(result.get("extra", {}).get("pipe_outlet_diameter_mm", 50.0)),
                     char_type,
+                    base_flow_m3h=float(result.get("flow", 0.0)),
                 )
 
                 fig_3d = go.Figure(data=[go.Surface(
@@ -836,14 +880,11 @@ def render_report_tools() -> None:
             mime="text/markdown",
         )
         if st.session_state.last_result:
-            from reporting import build_pdf_report
-
-            pdf_bytes = bytes(
-                build_pdf_report(
-                    st.session_state.last_result["service"],
-                    st.session_state.last_fluid_summary or {},
-                    st.session_state.last_result,
-                )
+            flat_res = _result_to_flat_dict(st.session_state.last_result)
+            pdf_bytes = _cached_pdf_report(
+                st.session_state.last_result["service"],
+                dict(st.session_state.last_fluid_summary or {}),
+                flat_res,
             )
             st.sidebar.download_button(
                 "Raporu indir (PDF)",
@@ -852,9 +893,8 @@ def render_report_tools() -> None:
                 mime="application/pdf",
             )
     if st.session_state.last_result:
-        from reporting import build_isa20_html_report, build_isa20_report
-
         res = st.session_state.last_result
+        flat_res = _result_to_flat_dict(res)
         fluid = (
             st.session_state.get("liquid_preset_label", "Su")
             if res["service"] == "liquid"
@@ -865,8 +905,7 @@ def render_report_tools() -> None:
             if getattr(st.session_state, "last_multicase", None)
             else None
         )
-        isa_md = build_isa20_report(res, tag="CV-101", fluid_name=fluid, multicase_cases=mc_cases)
-        isa_html = build_isa20_html_report(res, tag="CV-101", fluid_name=fluid, multicase_cases=mc_cases)
+        isa_md, isa_html = _cached_isa20_reports(flat_res, fluid, mc_cases)
         st.sidebar.download_button(
             "ISA-20 Datasheet (HTML / Excel)",
             isa_html,
@@ -937,9 +976,9 @@ def render_liquid_section(vendor_key: str) -> tuple[dict | None, dict]:
     # Fluid Properties Section
     with st.expander("Akiskan Ozellikleri", expanded=True):
         c1, c2 = st.columns(2)
-        tooltip_label("Sicaklik", "Akiskan giris sicakligi. Viscosity, density ve cavitasyon hesaplamalarinda kullanilir.")
+        tooltip_label("Sicaklik", "Akiskan giris sicakligi. Viscosity, density ve cavitasyon hesaplamalarinda kullanilir.", container=c1)
         temperature_c = temperature_to_c(c1.number_input(f"Sicaklik [{temp_label}]", key="liquid_temp_c", step=1.0), temp_unit)
-        tooltip_label("Giris Basinci (P1)", "Vana giris mutlak basinci. Kavitasyon ve choked flow hesaplamalarinda kullanilir.")
+        tooltip_label("Giris Basinci (P1)", "Vana giris mutlak basinci. Kavitasyon ve choked flow hesaplamalarinda kullanilir.", container=c2)
         inlet_pressure = pressure_to_bar_a(
             c2.number_input(f"Giris P [{pres_label}]", key="liquid_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
@@ -996,32 +1035,36 @@ def render_liquid_section(vendor_key: str) -> tuple[dict | None, dict]:
             st.session_state["_liquid_props_key"] = None
 
         c3, c4, c5, c6 = st.columns(4)
-        tooltip_label("Yogunluk", "Akiskan yo gunlugu. Mass flow'dan hacimsel debi hesaplamada kullanilir.")
+        tooltip_label("Yogunluk", "Akiskan yo gunlugu. Mass flow'dan hacimsel debi hesaplamada kullanilir.", container=c3)
         density = c3.number_input("Yogunluk [kg/m3]", value=float(density_default), key="liquid_density", min_value=0.001, step=1.0)
-        tooltip_label("Buhar Basinci", "Akiskan o anki sicakliktaki buhar basinci. Kavitasyon ve flashing riski hesaplamada kullanilir.")
+        tooltip_label(
+            "Buhar Basinci",
+            "Akiskan o anki sicakliktaki buhar basinci. Kavitasyon ve flashing riski hesaplamada kullanilir.",
+            container=c4,
+        )
         vapor_pressure = pressure_to_bar_a(
             c4.number_input(f"Buhar basinci [{pv_label}]", value=pv_display_default, key="liquid_pv", min_value=0.0, step=0.01), pv_unit
         )
-        tooltip_label("Kritik Basinci", "Akiskan kritik noktasindaki basinc. Critical properties hesaplamada kullanilir.")
+        tooltip_label("Kritik Basinci", "Akiskan kritik noktasindaki basinc. Critical properties hesaplamada kullanilir.", container=c5)
         critical_pressure = pressure_to_bar_a(
             c5.number_input(f"Kritik basinc [{pv_label}]", value=pc_display_default, key="liquid_pc", min_value=0.001, step=0.1), pv_unit
         )
-        tooltip_label("Viskozite", "Akismanin ici surukleme katsayisi. Reynolds sayisi ve laminar akis kontrolunde kullanilir.")
+        tooltip_label("Viskozite", "Akismanin ici surukleme katsayisi. Reynolds sayisi ve laminar akis kontrolunde kullanilir.", container=c6)
         viscosity = c6.number_input("Viskozite [Pa.s]", value=float(mu_default), key="liquid_mu", min_value=1e-7, step=0.0001, format="%.7f")
 
     # Process Data Section
     st.markdown("**Proses Verileri**")
     p2, q, d1, d2 = st.columns(4)
-    tooltip_label("Debi", "Hacimsel debi. Gerekli Cv hesaplamanin temel parametresidir.")
+    tooltip_label("Debi", "Hacimsel debi. Gerekli Cv hesaplamanin temel parametresidir.", container=q)
     flow_value = q.number_input(f"Debi [{flow_label}]", key="liquid_flow_m3h", min_value=0.0001, step=1.0)
     flow_m3h = liquid_flow_to_m3h(flow_value, flow_unit, density_kg_m3=density)
-    tooltip_label("Cikis Basinci (P2)", "Vana cikis mutlak basinci. Delta P ve choked flow hesaplamada kullanilir.")
+    tooltip_label("Cikis Basinci (P2)", "Vana cikis mutlak basinci. Delta P ve choked flow hesaplamada kullanilir.", container=p2)
     outlet_pressure = pressure_to_bar_a(
         p2.number_input(f"Cikis P [{pres_label}]", key="liquid_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
     )
-    tooltip_label("Hat Giris Capi", "Vana giris boru capi. Reducer etkisi (FP) hesaplamada kullanilir.")
+    tooltip_label("Hat Giris Capi", "Vana giris boru capi. Reducer etkisi (FP) hesaplamada kullanilir.", container=d1)
     pipe_in_mm = d1.number_input("Hat giris capi [mm]", key="liquid_pipe_in_mm", min_value=1.0, step=1.0)
-    tooltip_label("Hat Cikis Capi", "Vana cikis boru capi. Erozion hizi hesaplamada kullanilir.")
+    tooltip_label("Hat Cikis Capi", "Vana cikis boru capi. Erozion hizi hesaplamada kullanilir.", container=d2)
     pipe_out_mm = d2.number_input("Hat cikis capi [mm]", key="liquid_pipe_out_mm", min_value=1.0, step=1.0)
 
     vendor = get_vendor_definition(vendor_key)
@@ -1134,13 +1177,13 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
         )
         c1, c2, c3, c4 = st.columns(4)
         basis = c1.radio("Kompozisyon bazisi", ["molar", "mass"], key="gas_basis", horizontal=True)
-        tooltip_label("Sicaklik", "Gaz akiskan giris sicakligi. Z faktoru ve density hesaplamada kullanilir.")
+        tooltip_label("Sicaklik", "Gaz akiskan giris sicakligi. Z faktoru ve density hesaplamada kullanilir.", container=c2)
         temperature_c = temperature_to_c(c2.number_input(f"Sicaklik [{temp_label}]", key="gas_temp_c", step=1.0), temp_unit)
-        tooltip_label("Giris Basinci (P1)", "Gaz giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.")
+        tooltip_label("Giris Basinci (P1)", "Gaz giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.", container=c3)
         inlet_pressure = pressure_to_bar_a(
             c3.number_input(f"Giris P [{pres_label}]", key="gas_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
-        tooltip_label("Cikis Basinci (P2)", "Gaz cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.")
+        tooltip_label("Cikis Basinci (P2)", "Gaz cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.", container=c4)
         outlet_pressure = pressure_to_bar_a(
             c4.number_input(f"Cikis P [{pres_label}]", key="gas_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
@@ -1201,9 +1244,9 @@ def render_gas_section(vendor_key: str) -> tuple[dict | None, dict | None]:
     tooltip_label("Fd (Valve Style Modifier)", "Vana stilligi duzeltme katsayisi. Globe vanalar icin "
         "1.0 dir.")
     g1, g2 = st.columns(2)
-    tooltip_label("Hat Giris Capi", "Gaz hat giris boru capi. Reducer etkisi hesaplamada kullanilir.")
+    tooltip_label("Hat Giris Capi", "Gaz hat giris boru capi. Reducer etkisi hesaplamada kullanilir.", container=g1)
     pipe_in_mm = g1.number_input("Hat giris capi [mm]", key="gas_pipe_in_mm", min_value=1.0, step=1.0)
-    tooltip_label("Hat Cikis Capi", "Gaz hat cikis boru capi. Erozion hizi hesaplamada kullanilir.")
+    tooltip_label("Hat Cikis Capi", "Gaz hat cikis boru capi. Erozion hizi hesaplamada kullanilir.", container=g2)
     pipe_out_mm = g2.number_input("Hat cikis capi [mm]", key="gas_pipe_out_mm", min_value=1.0, step=1.0)
 
     if not getattr(st.session_state, "gas_valid", False):
@@ -1325,15 +1368,15 @@ def render_steam_section(vendor_key: str) -> tuple[dict | None, dict]:
         pres_label = PRESSURE_UNITS[pres_unit]
         flow_label = STEAM_FLOW_UNITS[flow_unit]
         c1, c2, c3, c4 = st.columns(4)
-        tooltip_label("Debi", "Buhar kutlesel debi (kg/h). Gerekli Cv hesaplamanin temel parametresidir.")
+        tooltip_label("Debi", "Buhar kutlesel debi (kg/h). Gerekli Cv hesaplamanin temel parametresidir.", container=c1)
         flow_kg_h = steam_flow_to_kgh(c1.number_input(f"Debi [{flow_label}]", key="steam_flow_kgh", min_value=0.0001, step=100.0), flow_unit)
-        tooltip_label("Sicaklik", "Buhar giris sicakligi. Z faktoru ve density hesaplamada kullanilir.")
+        tooltip_label("Sicaklik", "Buhar giris sicakligi. Z faktoru ve density hesaplamada kullanilir.", container=c2)
         temperature_c = temperature_to_c(c2.number_input(f"Sicaklik [{temp_label}]", key="steam_temp_c", step=1.0), temp_unit)
-        tooltip_label("Giris Basinci (P1)", "Buhar giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.")
+        tooltip_label("Giris Basinci (P1)", "Buhar giris mutlak basinci. Choked flow ve density hesaplamada kullanilir.", container=c3)
         inlet_pressure = pressure_to_bar_a(
             c3.number_input(f"Giris P [{pres_label}]", key="steam_p1", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
-        tooltip_label("Cikis Basinci (P2)", "Buhar cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.")
+        tooltip_label("Cikis Basinci (P2)", "Buhar cikis mutlak basinci. Delta P ve choked kontrolunde kullanilir.", container=c4)
         outlet_pressure = pressure_to_bar_a(
             c4.number_input(f"Cikis P [{pres_label}]", key="steam_p2", min_value=_pressure_min_value(pres_unit), step=0.1), pres_unit
         )
@@ -1413,8 +1456,6 @@ def main() -> None:
     # Custom CSS for modern UI/UX improvements
     st.markdown("""
     <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-
     :root {
         --primary-color: #2563eb;
         --primary-hover: #1d4ed8;
@@ -1720,10 +1761,10 @@ def main() -> None:
 
     st.sidebar.markdown("**Tasarim secenekleri**")
     tooltip_label("Tasarim Marji [%]", "Gerekli Cv'nin uzerinde eklenen guvenlik marji. Tipik deger %15 dir. "
-        "Yuksek marj daha buyuk vana secimine neden olur.")
+        "Yuksek marj daha buyuk vana secimine neden olur.", container=st.sidebar)
     st.sidebar.number_input("Tasarim marji [%]", key="design_margin", min_value=0.0, max_value=100.0, step=5.0)
     tooltip_label("Akis Karakteristiği", "Vana aciligi ile debi arasindaki iliski. Equal percentage: dusuk debide hassas, "
-        "linear: dogrusal, quick opening: hizli acilim.")
+        "linear: dogrusal, quick opening: hizli acilim.", container=st.sidebar)
     st.sidebar.selectbox(
         "Akis karakteristigi",
         ("equal_percentage", "linear", "quick_opening"),
@@ -1745,6 +1786,8 @@ def main() -> None:
     payload = {
         "service": st.session_state.service,
         "vendor_key": st.session_state.vendor_key,
+        "design_margin": st.session_state.design_margin,
+        "flow_characteristic": st.session_state.flow_characteristic,
         "gas_rows": st.session_state.gas_rows,
         "liquid_source": st.session_state.liquid_source,
         "liquid_preset_label": st.session_state.liquid_preset_label,

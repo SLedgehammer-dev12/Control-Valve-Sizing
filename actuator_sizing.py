@@ -109,7 +109,7 @@ def required_thrust_unbalance(
     """
     d_mm = seat_diameter_mm if seat_diameter_mm is not None else port_diameter_mm
     area_m2 = pi * (d_mm / 2000.0) ** 2
-    delta_p_pa = (inlet_pressure_bar - outlet_pressure_bar) * 1e5
+    delta_p_pa = max(0.0, (inlet_pressure_bar - outlet_pressure_bar) * 1e5)
     return delta_p_pa * area_m2
 
 
@@ -134,7 +134,7 @@ def required_thrust_shutoff(
     """
     d_mm = seat_diameter_mm if seat_diameter_mm is not None else port_diameter_mm
     area_m2 = pi * (d_mm / 2000.0) ** 2
-    p_pa = shutoff_pressure_bar * 1e5
+    p_pa = max(0.0, shutoff_pressure_bar * 1e5)
     return p_pa * area_m2
 
 

@@ -290,7 +290,7 @@ class ValveSizingApp:
             command=self._open_material_selection_dialog,
         )
         tools_menu.add_command(
-            label="Aktorator Tepki Suresi ve Hava Tuketimi (ISA-75.25)",
+            label="Aktüatör Tepki Süresi ve Hava Tüketimi (ISA-75.25)",
             command=self._open_actuator_dynamics_dialog,
         )
         menubar.add_cascade(label="Araclar", menu=tools_menu)
@@ -386,6 +386,8 @@ class ValveSizingApp:
             self.inputs[key].trace_add("write", self._queue_live_change)
         for key in ("liquid_p1", "liquid_temp_c"):
             self.inputs[key].trace_add("write", self._queue_liquid_conditions_change)
+        self.design_margin.trace_add("write", self._queue_live_change)
+        self.flow_characteristic.trace_add("write", self._queue_live_change)
 
         # Row 3: Action bar
         action_bar = tk.Frame(body, bg="#eef3f8")
@@ -835,9 +837,8 @@ class ValveSizingApp:
 
         # Add molecular weight display as readonly field
         ttk.Label(parent, text="Molekuler agirlik").grid(row=row, column=0, sticky="w", padx=10, pady=8)
-        ttk.Entry(parent, textvariable=self.inputs["gas_mw"], width=18, state="readonly").grid(
-            row=row, column=1, sticky="ew", padx=10, pady=8
-        )
+        self.gas_mw_entry = ttk.Entry(parent, textvariable=self.inputs["gas_mw"], width=18, state="readonly")
+        self.gas_mw_entry.grid(row=row, column=1, sticky="ew", padx=10, pady=8)
         row += 1
 
         # Add calculated k (Cp/Cv) display

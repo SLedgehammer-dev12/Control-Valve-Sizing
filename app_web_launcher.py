@@ -53,40 +53,38 @@ def _sanitize_standard_streams() -> None:
             sys.stdin = io.StringIO()
 
 
-_sanitize_standard_streams()
-
-
 def _find_free_port(start_port: int = 8501, max_tries: int = 50) -> int:
     """Find the first available TCP port on localhost starting from start_port."""
     for port in range(start_port, start_port + max_tries):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind(("127.0.0.1", port))
                 return port
             except OSError:
                 continue
-    return start_port
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _wait_and_open_browser(url: str, ready_event: threading.Event, timeout: float = 15.0) -> None:
     """Poll the health endpoint until the server is ready, then open the default browser."""
     health_url = f"{url}/api/health"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     start_time = time.time()
     while time.time() - start_time < timeout:
         if ready_event.is_set():
             return
         try:
-            with urllib.request.urlopen(health_url, timeout=1.0) as resp:
-                if resp.status == 200:
+            with opener.open(health_url, timeout=1.0) as resp:
+                if resp.status == 200 and not ready_event.is_set():
                     webbrowser.open(url)
                     return
         except Exception:
             time.sleep(0.3)
-    webbrowser.open(url)
 
 
-def _run_mini_gui(url: str, stop_server_fn) -> None:
+def _run_mini_gui(url: str, stop_server_fn) -> bool:
     """Optional minimal Tkinter status window for easy server management."""
     try:
         import tkinter as tk
@@ -145,8 +143,10 @@ def _run_mini_gui(url: str, stop_server_fn) -> None:
 
         root.protocol("WM_DELETE_WINDOW", on_quit)
         root.mainloop()
+        return True
     except Exception as exc:
         logger.info("GUI initialization skipped (%s); running in console mode.", exc)
+        return False
 
 
 def _self_test() -> int:
@@ -200,6 +200,7 @@ def _self_test() -> int:
 
 
 def main() -> int:
+    _sanitize_standard_streams()
     parser = argparse.ArgumentParser(description="Control Valve Sizing Web Application Launcher")
     parser.add_argument("--port", type=int, default=8501, help="Preferred port (default: 8501)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open browser automatically")
@@ -251,15 +252,18 @@ def main() -> int:
         shutdown_event.set()
         server.should_exit = True
 
+    gui_started = False
     if not args.no_gui and not os.environ.get("CI"):
-        _run_mini_gui(url, stop_server)
-    else:
+        gui_started = _run_mini_gui(url, stop_server)
+    if not gui_started:
         try:
             while server_thread.is_alive():
                 time.sleep(0.5)
         except KeyboardInterrupt:
             stop_server()
 
+    stop_server()
+    server_thread.join(timeout=5.0)
     return 0
 
 

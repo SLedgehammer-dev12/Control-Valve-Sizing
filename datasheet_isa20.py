@@ -187,7 +187,8 @@ def build_isa20_datasheet(
 
     vel_dict = sizing_result.get("velocity", {}) or {}
     flashing_info = extra.get("flashing") if isinstance(extra.get("flashing"), dict) else None
-    if service_type == "liquid" and flashing_info and vel_dict.get("two_phase_out_m_s"):
+    srv = service_type.strip().lower()
+    if srv == "liquid" and flashing_info and vel_dict.get("two_phase_out_m_s"):
         vel_val = vel_dict.get("two_phase_out_m_s")
         dens_val = float(flashing_info.get("rho_tp_kg_m3", extra.get("density", 1000.0)))
     else:
@@ -195,7 +196,7 @@ def build_isa20_datasheet(
         dens_in = float(extra.get("density", 1000.0))
         dens_val = (
             max(dens_in * (p2_val / p1_val), 0.01)
-            if service_type in ("gas", "steam") and p1_val > 0 and p2_val > 0
+            if srv in ("gas", "steam") and p1_val > 0 and p2_val > 0
             else dens_in
         )
     if vel_val:
@@ -212,8 +213,9 @@ def build_isa20_datasheet(
     if rated_cv > 0:
         from safety_piping import calc_wide_open_relief_capacity
 
+        valve_meta = sizing_result.get("valve_meta", {}) or {}
         relief_fluid_data: dict[str, Any] = dict(extra)
-        if service_type == "gas":
+        if srv == "gas":
             if "molecular_weight" not in relief_fluid_data and "density_or_mw" in extra:
                 relief_fluid_data["molecular_weight"] = extra["density_or_mw"]
             if "z" not in relief_fluid_data and "Z" in inter:
@@ -221,24 +223,26 @@ def build_isa20_datasheet(
             if "specific_heat_ratio" not in relief_fluid_data and "k" in inter:
                 relief_fluid_data["specific_heat_ratio"] = inter["k"]
             if "xt" not in relief_fluid_data or relief_fluid_data["xt"] is None:
-                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xT") or 0.70
-        elif service_type == "steam":
+                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xTP") or inter.get("xT") or valve_meta.get("xT") or 0.70
+        elif srv == "steam":
             if "density_kg_m3" not in relief_fluid_data and "density" in extra:
                 relief_fluid_data["density_kg_m3"] = extra["density"]
             if "specific_heat_ratio" not in relief_fluid_data and "k" in inter:
                 relief_fluid_data["specific_heat_ratio"] = inter["k"]
             if "xt" not in relief_fluid_data or relief_fluid_data["xt"] is None:
-                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xT") or 0.70
+                relief_fluid_data["xt"] = extra.get("xtp") or inter.get("xTP") or inter.get("xT") or valve_meta.get("xT") or 0.70
         else:
             if "vapor_pressure_bar_a" not in relief_fluid_data and "Pv_bar" in inter:
                 relief_fluid_data["vapor_pressure_bar_a"] = inter["Pv_bar"]
             if "critical_pressure_bar_a" not in relief_fluid_data and "Pc_bar" in inter:
                 relief_fluid_data["critical_pressure_bar_a"] = inter["Pc_bar"]
-            if "fl" not in relief_fluid_data and "FL" in inter:
-                relief_fluid_data["fl"] = inter["FL"]
+            if "fl" not in relief_fluid_data:
+                fl_inter = inter.get("FL") or inter.get("FL_valve_only") or valve_meta.get("FL")
+                if fl_inter is not None:
+                    relief_fluid_data["fl"] = fl_inter
 
         relief_analysis = calc_wide_open_relief_capacity(
-            service=service_type,
+            service=srv,
             rated_cv=rated_cv,
             inlet_pressure_bar_a=p1_val,
             relief_pressure_bar_a=p2_val * 1.1,

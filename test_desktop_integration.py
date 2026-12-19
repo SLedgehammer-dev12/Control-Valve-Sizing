@@ -628,7 +628,7 @@ def test_desktop_code_contains_new_tools():
     assert "Boru Guvenligi ve PSV Tahliye Debisi (API 14E / API 520)" in code
     assert "Gelismis Malzeme ve Bonnet Secimi (NACE / API 941)" in code
     assert "Vana Karakteristik Eğrisi & Kontrol Analizi (IEC 60534-2-4)" in code
-    assert "Aktorator Tepki Suresi ve Hava Tuketimi (ISA-75.25)" in code
+    assert "Aktüatör Tepki Süresi ve Hava Tüketimi (ISA-75.25)" in code
 
 
 def test_desktop_cavitation_dialog_multistage_trim():

@@ -195,3 +195,62 @@ def test_simulate_flow_2d_angle_cage():
     )
     assert res.summary.valve_type == "angle_cage"
     assert res.summary.is_cavitating is False
+
+
+def test_flow_2d_plug_kinematics_monotonic_and_flange_coords():
+    for vtype in ("globe", "angle_cage"):
+        tips = []
+        for op in (10.0, 50.0, 90.0):
+            res = simulate_flow_2d(
+                d1_mm=50.0,
+                d2_mm=50.0,
+                dn_mm=50.0,
+                p1_bar=10.0,
+                p2_bar=5.0,
+                pv_bar=0.023,
+                density_kg_m3=998.0,
+                flow_rate_m3_h=20.0,
+                opening_pct=op,
+                valve_type=vtype,
+            )
+            tips.append(res.geometry.plug[2][1])
+            assert res.geometry.x_flange_in_mm < 0.0
+            assert res.geometry.x_flange_out_mm > 0.0
+        assert tips[0] < tips[1] < tips[2]
+
+
+def test_flow_2d_gas_choked_physics_and_aliases():
+    res_gas = simulate_flow_2d(
+        d1_mm=50.0,
+        d2_mm=50.0,
+        dn_mm=50.0,
+        p1_bar=20.0,
+        p2_bar=4.0,
+        pv_bar=0.0,
+        density_kg_m3=15.0,
+        flow_rate_m3_h=80.0,
+        opening_pct=70.0,
+        fl=0.90,
+        is_choked=True,
+        fluid_type="gas",
+        sonic_velocity_m_s=420.0,
+    )
+    assert res_gas.summary.p_vc_bar > 1.0
+    assert res_gas.summary.outlet_velocity_m_s > res_gas.summary.inlet_velocity_m_s
+    assert not res_gas.summary.is_cavitating
+    assert not res_gas.summary.is_flashing
+
+    for raw, canonical in (("vport", "ball"), ("eccentric", "ball"), ("angle", "angle_cage")):
+        res_alias = simulate_flow_2d(
+            d1_mm=50.0,
+            d2_mm=50.0,
+            dn_mm=50.0,
+            p1_bar=8.0,
+            p2_bar=5.0,
+            pv_bar=0.02,
+            density_kg_m3=998.0,
+            flow_rate_m3_h=20.0,
+            opening_pct=60.0,
+            valve_type=raw,
+        )
+        assert res_alias.summary.valve_type == canonical

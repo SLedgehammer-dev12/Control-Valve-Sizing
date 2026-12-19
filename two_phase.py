@@ -108,6 +108,8 @@ def cavitation_severity(sigma: float, fl: float = 0.90) -> str:
     -------
     Severity label string (Turkish).
     """
+    if sigma <= 1.0:
+        return "Flashing / tam kavitasyon"
     scale = (fl / 0.90) ** 2 if fl > 0 else 1.0
     sigma_eff = sigma * scale
     if sigma_eff > 2.0:
@@ -116,9 +118,7 @@ def cavitation_severity(sigma: float, fl: float = 0.90) -> str:
         return "Hafif kavitasyon"
     if sigma_eff > 1.1:
         return "Orta kavitasyon"
-    if sigma_eff > 1.0:
-        return "Siddetli kavitasyon"
-    return "Flashing / tam kavitasyon"
+    return "Siddetli kavitasyon"
 
 
 def two_phase_density_homogeneous(

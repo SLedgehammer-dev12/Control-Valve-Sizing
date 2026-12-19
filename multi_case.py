@@ -234,20 +234,20 @@ def design_split_range_valves(
     if len(series) < 2:
         return None
 
-    min_case = min(cases, key=lambda c: c.flow)
-    max_case = max(cases, key=lambda c: c.flow)
     ref_valve = min(series, key=lambda v: abs(v.dn_mm - (pipe_inlet_mm or series[0].dn_mm)))
 
-    inp_min = _build_case_input(service, min_case, base_fluid_data, pipe_inlet_mm, pipe_outlet_mm)
-    res_min = _evaluate_single_case(service, inp_min, ref_valve, flow_characteristic, rangeability)
-    cv_min_req = float(res_min.required_cv)
+    evaluated_cvs: list[float] = []
+    for case in cases:
+        inp_case = _build_case_input(service, case, base_fluid_data, pipe_inlet_mm, pipe_outlet_mm)
+        res_case = _evaluate_single_case(service, inp_case, ref_valve, flow_characteristic, rangeability)
+        cv_val = float(res_case.required_cv)
+        if cv_val > 0:
+            evaluated_cvs.append(cv_val)
 
-    inp_max = _build_case_input(service, max_case, base_fluid_data, pipe_inlet_mm, pipe_outlet_mm)
-    res_max = _evaluate_single_case(service, inp_max, ref_valve, flow_characteristic, rangeability)
-    cv_max_req = float(res_max.required_cv)
-
-    if cv_min_req <= 0 or cv_max_req <= 0:
+    if not evaluated_cvs:
         return None
+    cv_min_req = min(evaluated_cvs)
+    cv_max_req = max(evaluated_cvs)
 
     def _calc_open_pct(cv_req: float, cv_rated: float) -> float:
         if cv_req <= 0.0:

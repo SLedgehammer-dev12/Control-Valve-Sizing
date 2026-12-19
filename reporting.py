@@ -8,8 +8,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fpdf import FPDF
-
 from valve_sizing import SizingResult
 
 
@@ -150,7 +148,11 @@ def build_report(service: str, fluid_summary: dict | None, result: SizingResult)
 
         req_cv = float(result.get("required_cv", 0.0))
         if req_cv > 0:
-            matches = find_catalog_matches(req_cv)
+            matches = find_catalog_matches(
+                req_cv,
+                design_margin_pct=float(result.get("design_margin_pct") or 0.0),
+                flow_characteristic=str(result.get("flow_characteristic") or "equal_percentage"),
+            )
             if matches:
                 lines.extend(["", "## Suitable Vendor Valve Models (Global Catalog Matches)"])
                 lines.append("| Manufacturer | Model | Type | DN (inch) | Rated Cv | Opening % | Status |")
@@ -396,6 +398,8 @@ def _pdf_safe(text: str) -> str:
 
 def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingResult) -> bytes:
     """Generate a PDF report from sizing results (fpdf2, core fonts)."""
+    from fpdf import FPDF
+
     pdf = FPDF()
     pdf.add_page()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -450,8 +454,9 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
         summary_box(x0, y0, box_w, box_h, "Noise", f"{float(noise):.1f} dBA" if noise is not None else "n/a", noise_ok)
         act = result.get("actuator_selection")
         if act and isinstance(act, dict) and act.get("model"):
+            margin_pct = float(act.get("thrust_margin_pct") or 0.0)
             summary_box(x0 + box_w + gap, y0, box_w, box_h, "Actuator margin",
-                        f"+%{act.get('thrust_margin_pct', 0.0):.0f}", bool(act.get("stroke_ok")))
+                        f"{margin_pct:+.0f}%", bool(act.get("stroke_ok")))
         else:
             summary_box(x0 + box_w + gap, y0, box_w, box_h, "Actuator margin", "n/a", None)
         opening = float(result["opening_percent"])
@@ -538,7 +543,7 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
         picks = {}
         for pct in (25.0, 50.0, 75.0, 100.0):
             nearest = min(points, key=lambda pt: abs(pt.opening_pct - pct))
-            picks[nearest.opening_pct] = nearest
+            picks[pct] = nearest
         col_w = [30.0, 40.0, 40.0]
         col_x = pdf.get_x()
         y0 = pdf.get_y()
@@ -711,7 +716,11 @@ def build_pdf_report(service: str, fluid_summary: dict | None, result: SizingRes
 
         req_cv = float(result.get("required_cv", 0.0))
         if req_cv > 0:
-            matches = find_catalog_matches(req_cv)
+            matches = find_catalog_matches(
+                req_cv,
+                design_margin_pct=float(result.get("design_margin_pct") or 0.0),
+                flow_characteristic=str(result.get("flow_characteristic") or "equal_percentage"),
+            )
             if matches:
                 heading("Suitable Vendor Valve Models (Global Matches)")
                 pdf.set_font("Helvetica", style="B", size=8)

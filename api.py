@@ -25,6 +25,8 @@ from datasheet_isa20 import build_isa20_datasheet, generate_isa20_html, generate
 from flow_2d_model import simulate_flow_2d
 from fluid_properties import (
     GAS_COMPONENT_ALIASES,
+    HYDROCARBON_CRITICAL_CONSTANTS,
+    LIQUID_PRESET_FLUIDS,
     LIQUID_PRESETS,
     evaluate_gas_mixture,
     evaluate_gas_phase_state,
@@ -45,6 +47,7 @@ from two_phase import (
     cavitation_index,
     cavitation_severity,
     flash_fraction,
+    flash_outlet_temperature_c,
     flashing_check,
     flashing_cv_estimate,
     two_phase_density_homogeneous,
@@ -130,56 +133,98 @@ app = FastAPI(
     redoc_url="/redoc" if _docs_enabled else None,
     openapi_url="/openapi.json" if _docs_enabled else None,
 )
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+class _BodyTooLargeError(Exception):
+    pass
 
 
-@app.middleware("http")
-async def _security_headers(request: Request, call_next):
-    if request.method in {"POST", "PUT", "PATCH"}:
-        length = request.headers.get("content-length", "")
-        if length.isdigit() and int(length) > 1_000_000:
-            response = JSONResponse(status_code=413, content={"detail": "İstek gövdesi çok büyük."})
-        else:
-            chunks: list[bytes] = []
-            total = 0
-            oversized = False
-            async for chunk in request.stream():
-                total += len(chunk)
-                if total > 1_000_000:
-                    oversized = True
+class _SecurityAndSizeMiddleware:
+    """Pure ASGI middleware enforcing request body limits and adding security/cache headers."""
+
+    def __init__(self, app_asgi: Any, max_bytes: int = 1_000_000) -> None:
+        self.app = app_asgi
+        self.max_bytes = max_bytes
+
+    def _apply_headers(self, raw_headers: list[tuple[bytes, bytes]], path: str) -> list[tuple[bytes, bytes]]:
+        existing = {k.lower() for k, _ in raw_headers}
+        defaults: list[tuple[bytes, bytes]] = [
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (b"referrer-policy", b"no-referrer"),
+            (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
+            (b"cross-origin-opener-policy", b"same-origin"),
+            (b"cross-origin-resource-policy", b"same-origin"),
+            (b"x-permitted-cross-domain-policies", b"none"),
+            (
+                b"content-security-policy",
+                (
+                    f"default-src 'self'; script-src 'self' '{_CSP_IMPORTMAP_HASH}'; "
+                    "style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+                    "object-src 'none'; base-uri 'self'; form-action 'self'; "
+                    "frame-ancestors 'none'; frame-src 'none'"
+                ).encode("latin-1"),
+            ),
+        ]
+        if path.startswith("/vendor/"):
+            defaults.append((b"cache-control", b"public, max-age=31536000, immutable"))
+        elif path in {"/", "/index.html", "/app.js", "/flow_2d_viewer.js", "/styles.css", "/sw.js", "/manifest.json"}:
+            defaults.append((b"cache-control", b"no-cache"))
+        elif path in {"/api/meta", "/api/valve-mesh"}:
+            defaults.append((b"cache-control", b"public, max-age=3600"))
+        headers = list(raw_headers)
+        for name, val in defaults:
+            if name not in existing:
+                headers.append((name, val))
+        return headers
+
+    async def _send_413(self, send: Any, path: str) -> None:
+        resp = JSONResponse(status_code=413, content={"detail": "İstek gövdesi çok büyük."})
+        raw_headers = self._apply_headers(resp.raw_headers, path)
+        await send({"type": "http.response.start", "status": 413, "headers": raw_headers})
+        await send({"type": "http.response.body", "body": resp.body})
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", ""))
+        if method in {"POST", "PUT", "PATCH"}:
+            for k, v in scope.get("headers", ()):
+                if k.lower() == b"content-length":
+                    val_str = v.decode("latin-1", errors="ignore").strip()
+                    if val_str.isdigit() and int(val_str) > self.max_bytes:
+                        await self._send_413(send, path)
+                        return
                     break
-                chunks.append(chunk)
-            if oversized:
-                response = JSONResponse(status_code=413, content={"detail": "İstek gövdesi çok büyük."})
-            else:
-                request._body = b"".join(chunks)
-                response = await call_next(request)
-    else:
-        response = await call_next(request)
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-    response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
-    path = request.url.path
-    if path.startswith("/vendor/"):
-        response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-    elif path in {"/", "/index.html", "/app.js", "/flow_2d_viewer.js", "/styles.css", "/sw.js", "/manifest.json"}:
-        response.headers.setdefault("Cache-Control", "no-cache")
-    elif path in {"/api/meta", "/api/valve-mesh"}:
-        response.headers.setdefault("Cache-Control", "public, max-age=3600")
-    response.headers.setdefault(
-        "Content-Security-Policy",
-        (
-            f"default-src 'self'; script-src 'self' '{_CSP_IMPORTMAP_HASH}'; "
-            "style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-            "object-src 'none'; base-uri 'self'; form-action 'self'; "
-            "frame-ancestors 'none'; frame-src 'none'"
-        ),
-    )
-    return response
+
+        total_bytes = 0
+        response_started = False
+
+        async def limited_receive() -> dict[str, Any]:
+            nonlocal total_bytes
+            message = await receive()
+            if method in {"POST", "PUT", "PATCH"} and message.get("type") == "http.request":
+                total_bytes += len(message.get("body", b""))
+                if total_bytes > self.max_bytes:
+                    raise _BodyTooLargeError()
+            return message
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+                message = {**message, "headers": self._apply_headers(message.get("headers", []), path)}
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, send_wrapper)
+        except _BodyTooLargeError:
+            if not response_started:
+                await self._send_413(send, path)
+
+
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+app.add_middleware(_SecurityAndSizeMiddleware, max_bytes=1_000_000)
 
 
 @app.exception_handler(RequestValidationError)
@@ -213,6 +258,7 @@ class LiquidRequest(BaseModel):
     target_dn_mm: float | None = None
     advanced_two_phase: bool = False
     inlet_vapor_quality_x: float = Field(default=0.0, ge=0.0, le=1.0)
+    fluid_name: str | None = Field(default=None, max_length=128)
 
 
 class GasComponent(BaseModel):
@@ -249,6 +295,7 @@ class GasRequest(BaseModel):
     target_dn_mm: float | None = None
     advanced_two_phase: bool = False
     inlet_vapor_quality_x: float = Field(default=0.0, ge=0.0, le=1.0)
+    fluid_name: str | None = Field(default=None, max_length=128)
 
 
 class SteamRequest(BaseModel):
@@ -270,6 +317,7 @@ class SteamRequest(BaseModel):
     target_dn_mm: float | None = None
     advanced_two_phase: bool = False
     inlet_vapor_quality_x: float = Field(default=0.0, ge=0.0, le=1.0)
+    fluid_name: str | None = Field(default=None, max_length=128)
 
 
 class GasPropertiesRequest(BaseModel):
@@ -589,9 +637,9 @@ def _reject_non_gas_phase(fluid: dict[str, Any], allow_two_phase: bool = False) 
 
 
 @lru_cache(maxsize=64)
-def _valve_mesh_cached(dn_mm: int) -> tuple[dict[str, Any], ...]:
+def _valve_mesh_cached(dn_mm: int, valve_type: str = "globe") -> tuple[dict[str, Any], ...]:
     parts: list[dict[str, Any]] = []
-    for (x, y, z, i, j, k), _color, name in build_valve_parts(float(dn_mm)):
+    for (x, y, z, i, j, k), color, name in build_valve_parts(float(dn_mm), valve_type=valve_type):
         positions: list[float] = []
         for px, py, pz in zip(x, y, z, strict=False):
             positions.extend((float(px), float(py), float(pz)))
@@ -601,7 +649,7 @@ def _valve_mesh_cached(dn_mm: int) -> tuple[dict[str, Any], ...]:
         parts.append(
             {
                 "name": name,
-                "color": PART_COLORS.get(name, "#94a3b8"),
+                "color": color,
                 "positions": positions,
                 "indices": indices,
             }
@@ -609,17 +657,23 @@ def _valve_mesh_cached(dn_mm: int) -> tuple[dict[str, Any], ...]:
     return tuple(parts)
 
 
-def _valve_mesh(dn_mm: float) -> list[dict[str, Any]]:
+def _valve_mesh(dn_mm: float, valve_type: str = "globe") -> list[dict[str, Any]]:
     dn = int(round(_clamp(float(dn_mm), 15.0, 1000.0)))
-    return [dict(part) for part in _valve_mesh_cached(dn)]
+    vtype = str(valve_type or "globe").strip().lower()
+    return [dict(part) for part in _valve_mesh_cached(dn, vtype)]
 
 
-def _visuals(result: SizingResult, characteristic: str, authority_pr: float) -> dict[str, Any]:
+def _visuals(
+    result: SizingResult,
+    characteristic: str,
+    authority_pr: float,
+    rangeability: float = 50.0,
+) -> dict[str, Any]:
     rated_cv = float(result.rated_cv)
     design_cv = float(result.required_cv) * (1.0 + max(float(result.design_margin_pct), 0.0) / 100.0)
-    curve = generate_characteristic_curve(rated_cv, design_cv, characteristic)
+    curve = generate_characteristic_curve(rated_cv, design_cv, characteristic, rangeability=rangeability)
     installed = generate_installed_characteristic(
-        rated_cv, design_cv, characteristic, valve_authority_pr=authority_pr
+        rated_cv, design_cv, characteristic, valve_authority_pr=authority_pr, rangeability=rangeability
     )
     openings = list(range(0, 101, 5))
     authorities = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
@@ -627,12 +681,12 @@ def _visuals(result: SizingResult, characteristic: str, authority_pr: float) -> 
     for pr in authorities:
         row: list[float] = []
         for pct in openings:
-            cv = cv_at_opening(pct, rated_cv, characteristic)
+            cv = cv_at_opening(pct, rated_cv, characteristic, rangeability=rangeability)
             ratio = min(cv / rated_cv, 1.0) if rated_cv > 0 else 0.0
             row.append(round(calc_installed_flow_ratio(ratio, pr) * 100.0, 2))
         flow_grid.append(row)
     opening_pct = _clamp(float(result.opening_percent), 0.0, 100.0)
-    op_cv = cv_at_opening(opening_pct, rated_cv, characteristic)
+    op_cv = cv_at_opening(opening_pct, rated_cv, characteristic, rangeability=rangeability)
     op_ratio = min(op_cv / rated_cv, 1.0) if rated_cv > 0 else 0.0
     operating_flow = calc_installed_flow_ratio(op_ratio, authority_pr) * 100.0
     return {
@@ -663,28 +717,57 @@ def _evaluate_two_phase_liquid(
     outlet_pipe_dn_mm: float | None = None,
     fl: float = 0.90,
     inlet_quality_x: float = 0.0,
+    cp_j_kgk: float = 4184.0,
+    h_vap_j_kg: float = 2.26e6,
+    mw: float = 18.015,
+    fluid_name: str | None = None,
 ) -> dict[str, Any]:
-    is_flashing = flashing_check(p1_bar, p2_bar, pv_bar) or (p2_bar < pv_bar)
+    if fluid_name and fluid_name != "Water":
+        cp_fluid = LIQUID_PRESET_FLUIDS.get(fluid_name, fluid_name)
+        with contextlib.suppress(Exception):
+            import CoolProp.CoolProp as CP  # noqa: N817
+
+            t_k = temperature_c + 273.15
+            mw_cp = float(CP.PropsSI("M", cp_fluid)) * 1000.0
+            if mw_cp > 0:
+                mw = mw_cp
+            cp_val = float(CP.PropsSI("CPMASS", "P", p1_bar * 1e5, "T", t_k, cp_fluid))
+            if cp_val > 100.0:
+                cp_j_kgk = cp_val
+            p_sat_pa = max(pv_bar * 1e5, 1000.0)
+            h_g = float(CP.PropsSI("H", "P", p_sat_pa, "Q", 1.0, cp_fluid))
+            h_f = float(CP.PropsSI("H", "P", p_sat_pa, "Q", 0.0, cp_fluid))
+            if h_g > h_f:
+                h_vap_j_kg = h_g - h_f
+
+    is_flashing = flashing_check(p1_bar, p2_bar, pv_bar) or (p2_bar <= pv_bar)
     sigma = cavitation_index(p1_bar, p2_bar, pv_bar)
-    sigma_2 = max(sigma - 1.0, 0.0)
-    severity = cavitation_severity(sigma_2, fl)
+    severity = cavitation_severity(sigma, fl)
+    r_gas_kj = 8.314462618 / max(mw, 1.0)
+    t_out_c: float | None = None
 
     if inlet_quality_x > 0:
         quality_x = inlet_quality_x
         regime = "Girişte İki Fazlı Akış (Two-Phase Inlet)"
     elif is_flashing:
-        quality_x = flash_fraction(p1_bar, p2_bar, temperature_c, 4184.0, 2.26e6, 0.4615, pv_bar)
+        quality_x = flash_fraction(p1_bar, p2_bar, temperature_c, cp_j_kgk, h_vap_j_kg, r_gas_kj, pv_bar)
+        t_out_c = flash_outlet_temperature_c(
+            p1_bar, p2_bar, temperature_c, h_vap_j_kg,
+            gas_constant_kj_kgk=r_gas_kj,
+            vapor_pressure_bar=pv_bar,
+        )
         if quality_x <= 0:
             quality_x = max(0.01, min(0.40, (pv_bar - p2_bar) / max(p1_bar, 1.0) * 0.15))
         regime = "Flashing (Buharlaşma / İki Faz)"
-    elif sigma_2 < 1.0:
+    elif sigma <= 2.0:
         quality_x = 0.0
         regime = f"Kavitasyon ({severity})"
     else:
         quality_x = 0.0
         regime = "Tek Fazlı Sıvı (Kavitasyon Yok)"
 
-    rho_vapor = vapor_density_ideal_gas(p2_bar, temperature_c, 18.015)
+    t_vap_c = t_out_c if (is_flashing and t_out_c is not None) else temperature_c
+    rho_vapor = vapor_density_ideal_gas(p2_bar, t_vap_c, mw)
     if rho_vapor <= 0:
         rho_vapor = max(0.6, p2_bar * 0.8)
 
@@ -723,8 +806,8 @@ def _evaluate_two_phase_liquid(
                 f"Çıkış iki fazlı hızı ({v_out_tp:.1f} m/s) API 14E limitini ({v_limit_api14e:.1f} m/s) aşıyor! "
                 "Vana çıkış boru çapı en az bir üst çapa genişletilmelidir."
             )
-    elif sigma_2 < 1.0:
-        if sigma_2 < 0.5:
+    elif sigma <= 2.0:
+        if sigma < 1.5:
             recommendations.append(
                 f"Şiddetli kavitasyon tespit edildi (σ={sigma:.2f}). Çok kademeli (Multi-stage) anti-kavitasyon trim zorunludur."
             )
@@ -754,6 +837,7 @@ def _evaluate_two_phase_liquid(
         "v_limit_api14e_m_s": round(v_limit_api14e, 2),
         "is_erosive": is_erosive,
         "erosive_ratio_pct": round(erosive_ratio * 100.0, 1),
+        "flash_outlet_temperature_c": round(t_out_c, 1) if t_out_c is not None else None,
         "recommendations": recommendations,
     }
 
@@ -766,6 +850,7 @@ def _evaluate_two_phase_gas(
     fluid: dict[str, Any],
     composition: list[dict[str, Any]] | None = None,
     gas_model: str = "auto",
+    composition_basis: str = "molar",
 ) -> dict[str, Any]:
     sg = float(fluid.get("specific_gravity") or ((fluid.get("average_molecular_weight") or 17.38) / 28.9647))
     jt = calc_joule_thomson_drop(
@@ -776,13 +861,15 @@ def _evaluate_two_phase_gas(
         specific_gravity=sg,
         gas_model=gas_model,
     )
-    sat_info = get_gas_saturation_info(gas_preset, p2_bar, composition=composition, gas_model=gas_model)
+    sat_info = get_gas_saturation_info(
+        gas_preset, p2_bar, composition=composition, composition_basis=composition_basis, gas_model=gas_model
+    )
     t_sat = (sat_info.get("t_sat_c") or sat_info.get("t_dew_c")) if sat_info else None
 
     flash_target: list[dict[str, Any]] | str = composition if composition is not None else (gas_preset or "Doğal Gaz")
     flash_res = None
     with contextlib.suppress(Exception):
-        flash_res = flash_multicomponent_mixture(flash_target, p2_bar, jt.t2_c)
+        flash_res = flash_multicomponent_mixture(flash_target, p2_bar, jt.t2_c, composition_basis=composition_basis)
 
     is_condensing = bool(t_sat is not None and jt.t2_c <= t_sat)
     if flash_res and flash_res.liquid_mass_fraction > 0.001:
@@ -858,10 +945,17 @@ def _evaluate_two_phase_steam(
 ) -> dict[str, Any]:
     try:
         from CoolProp.CoolProp import PropsSI
+
+        from fluid_properties import get_saturated_steam_temperature
+
         p1_pa = p1_bar * 1e5
         p2_pa = p2_bar * 1e5
         t1_k = temperature_c + 273.15
-        h1 = PropsSI("H", "P", p1_pa, "T", t1_k, "Water")
+        t_sat_in = get_saturated_steam_temperature(p1_bar)
+        if p1_bar < 220.64 and temperature_c <= t_sat_in + 0.5:
+            h1 = PropsSI("H", "P", p1_pa, "Q", 1.0, "Water")
+        else:
+            h1 = PropsSI("H", "P", p1_pa, "T", t1_k, "Water")
         t_sat_k = PropsSI("T", "P", p2_pa, "Q", 1.0, "Water")
         h_f = PropsSI("H", "P", p2_pa, "Q", 0.0, "Water")
         h_g = PropsSI("H", "P", p2_pa, "Q", 1.0, "Water")
@@ -922,6 +1016,7 @@ def _response(
     pipe_inlet_diameter_mm: float | None = None,
     pipe_outlet_diameter_mm: float | None = None,
     two_phase_analysis: dict[str, Any] | None = None,
+    rangeability: float = 50.0,
 ) -> dict[str, Any]:
     payload = _json_safe(asdict(result))
     extra = payload.pop("extra", {}) or {}
@@ -932,7 +1027,7 @@ def _response(
         payload["pipe_outlet_diameter_mm"] = pipe_outlet_diameter_mm
     payload["fluid"] = _json_safe(fluid)
     payload["vendor"] = _json_safe(vendor_meta)
-    payload["visuals"] = _json_safe(_visuals(result, characteristic, authority_pr))
+    payload["visuals"] = _json_safe(_visuals(result, characteristic, authority_pr, rangeability=rangeability))
     if two_phase_analysis is not None:
         payload["two_phase_analysis"] = _json_safe(two_phase_analysis)
     if isinstance(payload.get("valve_spec"), dict):
@@ -940,7 +1035,15 @@ def _response(
             from packing_emissions import recommend_packing_system
 
             temp_c = float(payload.get("temperature_c", fluid.get("temperature_c", 25.0)))
-            fluid_name = str(fluid.get("preset") or fluid.get("name") or payload.get("service") or "Water")
+            fluid_name = str(
+                fluid.get("gas_preset")
+                or fluid.get("fluid_name")
+                or fluid.get("mixture_string")
+                or fluid.get("preset")
+                or fluid.get("name")
+                or payload.get("service")
+                or "Water"
+            )
             pack = recommend_packing_system(
                 service=str(payload.get("service") or "liquid"),
                 fluid_name=fluid_name,
@@ -961,12 +1064,21 @@ def _response(
                 p2_val = float(payload.get("p2", 0.0))
                 t1_val = float(payload.get("temperature_c", 20.0))
                 if p1_val > p2_val > 0.0:
+                    jt_fluid = str(
+                        fluid.get("gas_preset")
+                        or fluid.get("fluid_name")
+                        or fluid.get("mixture_string")
+                        or fluid.get("preset")
+                        or fluid.get("name")
+                        or "Methane"
+                    )
                     jt = calc_joule_thomson_drop(
-                        fluid=str(fluid.get("preset") or fluid.get("name") or "Methane"),
+                        fluid=jt_fluid,
                         p1_bar_a=p1_val,
                         p2_bar_a=p2_val,
                         t1_c=t1_val,
                         specific_gravity=float(payload.get("gas_specific_gravity", 0.60)),
+                        gas_model=str(fluid.get("model_used") or "auto"),
                     )
                     payload["joule_thomson_dt_c"] = round(-jt.delta_t_c, 1)
                     payload["temperature_outlet_c"] = round(jt.t2_c, 1)
@@ -1087,8 +1199,11 @@ def meta() -> dict[str, Any]:
 
 
 @app.get("/api/valve-mesh")
-def valve_mesh(dn: float = Query(50.0, ge=15.0, le=1000.0)) -> dict[str, Any]:
-    return {"dn_mm": int(round(dn)), "parts": _valve_mesh(dn)}
+def valve_mesh(
+    dn: float = Query(50.0, ge=15.0, le=1000.0),
+    valve_type: str = Query("globe", max_length=32),
+) -> dict[str, Any]:
+    return {"dn_mm": int(round(dn)), "valve_type": valve_type.strip().lower(), "parts": _valve_mesh(dn, valve_type)}
 
 
 @app.post("/api/gas-properties")
@@ -1233,10 +1348,12 @@ def size_liquid(request: LiquidRequest) -> dict[str, Any]:
         valve_meta=vendor_meta,
         design_margin_pct=margin,
         flow_characteristic=characteristic,
+        rangeability=definition.rangeability,
         target_dn_mm=request.target_dn_mm,
     )
     fluid = {
         "service": "liquid",
+        "fluid_name": request.fluid_name or "Liquid",
         "temperature_c": temperature_c,
         "density_kg_m3": density,
         "vapor_pressure_bar_a": pv_bar,
@@ -1260,12 +1377,14 @@ def size_liquid(request: LiquidRequest) -> dict[str, Any]:
             outlet_pipe_dn_mm=request.pipe_outlet_diameter_mm,
             fl=definition.fl or 0.9,
             inlet_quality_x=request.inlet_vapor_quality_x,
+            fluid_name=request.fluid_name,
         )
     return _response(
         result, fluid, vendor_meta, characteristic, authority,
         pipe_inlet_diameter_mm=request.pipe_inlet_diameter_mm,
         pipe_outlet_diameter_mm=request.pipe_outlet_diameter_mm,
         two_phase_analysis=two_phase_analysis,
+        rangeability=definition.rangeability,
     )
 
 
@@ -1320,14 +1439,50 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             mass_kg_h = (flow_nm3h / 22.414) * mw
             flow_m3h = mass_kg_h / max(density_kg_m3, 1.0)
 
-        pv_bar = min(p1_bar * 0.90, p2_bar * 0.95)
+        pv_bar = None
+        pc_bar = None
+        with contextlib.suppress(Exception):
+            import CoolProp.CoolProp as CP  # noqa: N817
+
+            cp_name = str(fluid.get("mixture_string") or request.gas_preset or "")
+            if cp_name in GAS_PRESETS and GAS_PRESETS[cp_name].get("components"):
+                comps = GAS_PRESETS[cp_name]["components"]
+                if len(comps) == 1:
+                    cp_name = str(comps[0]["component"])
+            if cp_name and not cp_name.startswith("HEOS::"):
+                pc_bar = float(CP.PropsSI("Pcrit", cp_name)) / 1e5
+                pv_bar = float(CP.PropsSI("P", "T", temperature_c + 273.15, "Q", 0, cp_name)) / 1e5
+        if pc_bar is None or pc_bar <= 0:
+            if composition_rows:
+                w_pc = 0.0
+                w_tot = 0.0
+                for row in composition_rows:
+                    cname = str(row.get("component") or "")
+                    frac = float(row.get("fraction_pct") or 0.0)
+                    cmeta = HYDROCARBON_CRITICAL_CONSTANTS.get(cname)
+                    if cmeta and frac > 0:
+                        w_pc += (float(cmeta["pc_pa"]) / 1e5) * frac
+                        w_tot += frac
+                if w_tot > 0:
+                    pc_bar = w_pc / w_tot
+            elif request.gas_preset in HYDROCARBON_CRITICAL_CONSTANTS:
+                pc_bar = float(HYDROCARBON_CRITICAL_CONSTANTS[request.gas_preset]["pc_pa"]) / 1e5
+        if pv_bar is None or pv_bar <= 0:
+            sat_in = get_gas_saturation_info(
+                request.gas_preset, p1_bar, composition=composition_rows,
+                composition_basis=request.composition_basis, gas_model=request.gas_model,
+            )
+            if sat_in and sat_in.get("p_sat_bar"):
+                pv_bar = float(sat_in["p_sat_bar"])
+        pv_val = max(0.01, float(pv_bar) if pv_bar is not None and pv_bar > 0 else min(p1_bar * 0.90, p2_bar * 0.95))
+        pc_val = max(pv_val * 1.05, float(pc_bar) if pc_bar is not None and pc_bar > 0 else 46.0)
         liquid_data = LiquidSizingInput(
             flow_m3h=flow_m3h,
             inlet_pressure_bar_a=p1_bar,
             outlet_pressure_bar_a=p2_bar,
             density_kg_m3=density_kg_m3,
-            vapor_pressure_bar_a=max(0.01, pv_bar),
-            critical_pressure_bar_a=46.0,
+            vapor_pressure_bar_a=pv_val,
+            critical_pressure_bar_a=pc_val,
             viscosity_pa_s=_finite_positive(fluid.get("viscosity_pa_s"), 1.5e-4),
             fl=definition.fl or 0.9,
             fd=definition.fd or 1.0,
@@ -1342,6 +1497,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             valve_meta=vendor_meta,
             design_margin_pct=margin,
             flow_characteristic=characteristic,
+            rangeability=definition.rangeability,
             target_dn_mm=request.target_dn_mm,
         )
         fluid.update({
@@ -1350,6 +1506,8 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             "flow_m3h": flow_m3h,
             "p1_bar_a": p1_bar,
             "p2_bar_a": p2_bar,
+            "vapor_pressure_bar_a": pv_val,
+            "critical_pressure_bar_a": pc_val,
             "condensed_liquid": True,
         })
         two_phase_analysis = _evaluate_two_phase_gas(
@@ -1360,12 +1518,14 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             fluid=fluid,
             composition=composition_rows,
             gas_model=request.gas_model,
+            composition_basis=request.composition_basis,
         )
         return _response(
             result, fluid, vendor_meta, characteristic, authority,
             pipe_inlet_diameter_mm=request.pipe_inlet_diameter_mm,
             pipe_outlet_diameter_mm=request.pipe_outlet_diameter_mm,
             two_phase_analysis=two_phase_analysis,
+            rangeability=definition.rangeability,
         )
 
     flow_nm3h = gas_flow_to_nm3h(
@@ -1398,6 +1558,7 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
         valve_meta=vendor_meta,
         design_margin_pct=margin,
         flow_characteristic=characteristic,
+        rangeability=definition.rangeability,
         target_dn_mm=request.target_dn_mm,
     )
     fluid.update({"service": "gas", "flow_nm3h": flow_nm3h, "p1_bar_a": p1_bar, "p2_bar_a": p2_bar})
@@ -1410,12 +1571,14 @@ def size_gas(request: GasRequest) -> dict[str, Any]:
             fluid=fluid,
             composition=composition_rows,
             gas_model=request.gas_model,
+            composition_basis=request.composition_basis,
         )
     return _response(
         result, fluid, vendor_meta, characteristic, authority,
         pipe_inlet_diameter_mm=request.pipe_inlet_diameter_mm,
         pipe_outlet_diameter_mm=request.pipe_outlet_diameter_mm,
         two_phase_analysis=two_phase_analysis,
+        rangeability=definition.rangeability,
     )
 
 
@@ -1476,6 +1639,7 @@ def size_steam(request: SteamRequest) -> dict[str, Any]:
         valve_meta=vendor_meta,
         design_margin_pct=margin,
         flow_characteristic=characteristic,
+        rangeability=definition.rangeability,
         target_dn_mm=request.target_dn_mm,
     )
     fluid = {
@@ -1502,6 +1666,7 @@ def size_steam(request: SteamRequest) -> dict[str, Any]:
         pipe_inlet_diameter_mm=request.pipe_inlet_diameter_mm,
         pipe_outlet_diameter_mm=request.pipe_outlet_diameter_mm,
         two_phase_analysis=two_phase_analysis,
+        rangeability=definition.rangeability,
     )
 
 
@@ -1581,7 +1746,7 @@ def generate_isa20(req: ISA20ReportRequest) -> dict[str, Any]:
             "html": generate_isa20_html(sheet),
             "datasheet": _json_safe(asdict(sheet)),
         }
-    except (TypeError, KeyError) as exc:
+    except (TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(status_code=400, detail=f"Geçersiz boyutlandırma verisi: {exc}") from exc
     except Exception as exc:
         _handle_endpoint_error(exc, "ISA-20 report generation")
@@ -1601,7 +1766,7 @@ def generate_markdown_report(req: MarkdownReportRequest) -> dict[str, str]:
         sizing_obj = _pack_result(req.sizing_result)
         report_md = build_report(req.service, req.fluid_summary, sizing_obj)
         return {"report_markdown": report_md}
-    except (TypeError, KeyError) as exc:
+    except (TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(status_code=400, detail=f"Geçersiz boyutlandırma verisi: {exc}") from exc
     except Exception as exc:
         _handle_endpoint_error(exc, "Markdown report generation")
@@ -1648,12 +1813,19 @@ def size_multicase_endpoint(req: MultiCaseRequest) -> dict[str, Any]:
             )
             for c in req.cases
         ]
+        vendor_defaults = {
+            k: v
+            for k, v in (("fl", definition.fl), ("fd", definition.fd), ("xt", definition.xt))
+            if v is not None
+        }
+        merged_fluid = {**vendor_defaults, **req.base_fluid_data}
         analysis = size_multicase(
             service=service,
             cases=cases,
-            base_fluid_data=req.base_fluid_data,
+            base_fluid_data=merged_fluid,
             valve_series=list(definition.sizes),
             flow_characteristic=characteristic,
+            rangeability=definition.rangeability,
             pipe_inlet_mm=req.pipe_inlet_diameter_mm,
             pipe_outlet_mm=req.pipe_outlet_diameter_mm,
         )
@@ -1681,7 +1853,7 @@ class Flow2DRequest(BaseModel):
     sonic_velocity_m_s: float = Field(1480.0, gt=0, allow_inf_nan=False)
     nx: int = Field(140, ge=20, le=300)
     ny: int = Field(50, ge=10, le=120)
-    valve_type: Literal["globe", "butterfly", "ball", "vport", "eccentric", "angle"] = "globe"
+    valve_type: Literal["globe", "butterfly", "ball", "angle_cage", "vport", "eccentric", "angle"] = "globe"
 
 
 @app.post("/api/flow-simulation-2d")

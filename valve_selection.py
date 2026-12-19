@@ -76,11 +76,15 @@ def derated_mawp_bar(pressure_class: str, temperature_c: float, material_group: 
     t = float(temperature_c)
     if t <= temps[1]:
         return cls_ratings[1]
+    if mat == "WC6" and t > 650.0:
+        return 0.0
 
     for i in range(1, len(temps) - 1):
         if temps[i] <= t <= temps[i + 1]:
             t_low, t_high = temps[i], temps[i + 1]
             p_low, p_high = cls_ratings[i], cls_ratings[i + 1]
+            if p_high <= 0.0 and t > t_low:
+                return 0.0
             fraction = (t - t_low) / (t_high - t_low)
             return p_low + fraction * (p_high - p_low)
     return cls_ratings[-1]
@@ -281,7 +285,7 @@ def recommend_alloy_material(
     """Recommend body, trim, and stem materials per ASME B31.3, NACE MR0175, and API 941."""
     f = fluid_name.lower().strip()
     t = float(temperature_c)
-    sour = is_sour or any(k in f for k in ("h2s", "sour", "acid", "kükürt", "kukurt"))
+    sour = is_sour or any(k in f for k in ("h2s", "sour", "acid gas", "asit gaz", "ekşi gaz", "eksi gaz", "kükürt", "kukurt"))
     h2 = is_h2 or any(k in f for k in ("hydrogen", "hidrojen", "syngas", "sentez gaz"))
 
     recs: list[str] = []
